@@ -15,8 +15,8 @@ niox-config.workspace = true
 niox-ipc.workspace = true
 niox-km.workspace = true
 niox-transport.workspace = true
-# The same nix niox-km uses, for poll(2).
-nix = { version = "0.29", features = ["poll"] }
+# The same nix niox-km uses, for poll(2) and the timer thread's eventfd.
+nix = { version = "0.29", features = ["event", "poll"] }
 signal-hook = "0.4.6"
 tracing = "0.1.44"
 tracing-journald = "0.3.2"

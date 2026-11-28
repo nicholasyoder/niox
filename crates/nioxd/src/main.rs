@@ -29,8 +29,7 @@ use std::thread;
 use anyhow::{Context as _, bail};
 use clap::Parser;
 use niox_config::Config;
-use niox_ipc::protocol::PROTOCOL_VERSION;
-use niox_ipc::{self as ipc, Publisher, Server, Status};
+use niox_ipc::{self as ipc, Publisher, Server};
 use niox_km::device::Stop;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -77,7 +76,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let mut signals =
         Signals::new([SIGINT, SIGTERM, SIGHUP]).context("installing signal handlers")?;
 
-    let publisher = Publisher::new(empty_status(&loaded.config));
+    let publisher = Publisher::new(km::status(&loaded.config, None));
     let relay = Arc::new(audio::Relay::default());
     let daemon = Arc::new(Daemon {
         config_path: args.config.clone(),
@@ -212,31 +211,6 @@ fn log_config(path: &std::path::Path, config: &Config) {
     }
     if config.peers.is_empty() {
         warn!("no peers configured; nothing to do until some are added");
-    }
-}
-
-/// A placeholder status until KM fills in the real one.
-fn empty_status(config: &Config) -> Status {
-    Status {
-        version: env!("CARGO_PKG_VERSION").into(),
-        protocol: PROTOCOL_VERSION,
-        public_key: config.identity.public_key.to_string(),
-        port: config.transport.port,
-        focus: None,
-        peers: Vec::new(),
-        audio: audio_settings(&config.audio),
-    }
-}
-
-/// The config's audio settings, as published for niox-session.
-fn audio_settings(audio: &niox_config::Audio) -> niox_ipc::AudioSettings {
-    niox_ipc::AudioSettings {
-        enabled: audio.enabled,
-        mode: match audio.mode {
-            niox_config::AudioMode::AlwaysMix => niox_ipc::AudioMode::AlwaysMix,
-            niox_config::AudioMode::FollowFocus => niox_ipc::AudioMode::FollowFocus,
-        },
-        latency_ms: u64::try_from(audio.latency.as_millis()).unwrap_or(u64::MAX),
     }
 }
 

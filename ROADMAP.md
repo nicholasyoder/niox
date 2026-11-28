@@ -114,28 +114,7 @@ came from is named in parentheses.
 
 - [x] **Sandbox niox-session's user unit** — `NoNewPrivileges`, `LockPersonality`, `RestrictSUIDSGID`, native syscalls only, `AF_UNIX` only, `MemoryDenyWriteExecute`, `RestrictNamespaces`; exposure 9.4 to 7.4. (XC-2.)
 
-- [ ] **Review cleanups** — small items that aren't bugs:
-  - KM's timer thread wakes every 100ms forever, even with no
-    capabilities pending. Use a `Condvar` (or a second eventfd next to
-    the `Stop` pipe) that `State::step` notifies when `next_deadline`
-    moves earlier, and sleep until the deadline. (KM-6.)
-  - `Status` is built field by field in `nioxd/src/main.rs`
-    (`empty_status`) and `km/mod.rs` (`Running::status`). Make one
-    constructor taking the config and an optional live view, and key
-    published peers by index or public key, not name. (KM-7.)
-  - nioxd links two X25519 implementations and two `getrandom`s
-    (niox-config's `x25519-dalek` 3 and `getrandom` 0.4, also used by
-    niox-transport, against `snow`'s `curve25519-dalek` 4 and
-    `getrandom` 0.3), and niox-roc's `bindgen` 0.73 duplicates
-    pipewire-rs's 0.72. Align them with `snow` and pipewire-rs until
-    those move on, and run `cargo audit` before each release. (XC-3.)
-  - Only if profiling ever shows it: the capture → send path allocates
-    three Vecs per frame (`current`, the `HostOutput`, `chunk.to_vec()`),
-    a few hundred ns against a ~50µs round trip. (KM-5.)
-
-  *Verification*: `cargo tree -d` no longer lists `curve25519-dalek`,
-  `getrandom`, or `bindgen`; an idle nioxd host shows no periodic
-  wakeups (`perf trace` or `strace -f`).
+- [x] **Review cleanups** — the KM timer thread sleeps until the next capabilities resend (an eventfd from `State::step` wakes it when one moves earlier), with none pending it never wakes; `Status` has one constructor (`km::status`, config plus an optional live view) and the handler updates published peers by config index under the router lock; niox-config/niox-transport use `snow`'s `x25519-dalek` 2 (curve25519-dalek 4) and `getrandom` 0.3, niox-roc pipewire-rs's `bindgen` 0.72, and CLAUDE.md has `cargo audit` before each release; KM-5 moved to *Explicitly deferred*. (KM-6, KM-7, XC-3.)
 
 ## Tray + settings window
 
@@ -235,6 +214,9 @@ Tracked as future work, not scheduled into the items above:
 - Windows support (Roc has no Windows support today).
 - Mobile clients.
 - Per-client audio volume beyond mute.
+- Per-frame allocations on the host's capture → send path (three Vecs
+  a frame: `current`, the `HostOutput`, `chunk.to_vec()`), a few hundred
+  ns against a ~50µs round trip. Only if profiling ever shows it. (KM-5.)
 - Network-facing control (an HTTP API or web UI for a phone or a
   headless host). Config edits can add peers, which hands that peer
   this machine's input, so a LAN listener needs real auth and TLS, not

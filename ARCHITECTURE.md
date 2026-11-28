@@ -380,7 +380,8 @@ user session.
     arrive. A
     machine can be both. On the host, each capture thread runs read →
     hotkey/focus → encrypt → send under one lock shared with the
-    transport handler and a timer thread (capabilities resends), so
+    transport handler and a timer thread (capabilities resends; it
+    sleeps until one is due), so
     frames reach a client in sequence order. On the client, the transport
     driver thread runs receive → decrypt → uinput write. On an orderly
     stop the host first releases whatever is held on the focused client.

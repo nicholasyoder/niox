@@ -79,10 +79,86 @@ struct Running {
 /// right place.
 #[derive(Debug)]
 struct Router {
-    roles: HashMap<PeerId, Role>,
+    peers: HashMap<PeerId, Routed>,
     /// Present while this machine hosts any clients.
     host: Option<Arc<Mutex<host::State>>>,
     hosts: client::Hosts,
+}
+
+/// A configured peer, as the transport handler sees it.
+#[derive(Debug, Clone, Copy)]
+struct Routed {
+    role: Role,
+    /// Its place in the config, and so in the published status's peers.
+    index: usize,
+}
+
+/// Each configured peer's id, mapped to how it's routed.
+fn routes(ids: &[PeerId], config: &Config) -> HashMap<PeerId, Routed> {
+    ids.iter()
+        .zip(&config.peers)
+        .enumerate()
+        .map(|(index, (&id, p))| {
+            (
+                id,
+                Routed {
+                    role: p.role,
+                    index,
+                },
+            )
+        })
+        .collect()
+}
+
+/// What running KM adds to the published status.
+pub struct Live<'a> {
+    handle: &'a Handle,
+    /// The transport id of each configured peer, in config order.
+    ids: &'a [PeerId],
+    host: Option<&'a host::Host>,
+}
+
+/// The status nioxd publishes for `config`. Without `live` (before KM
+/// starts, or while it restarts) every peer is disconnected and there's
+/// no focus.
+pub fn status(config: &Config, live: Option<&Live<'_>>) -> Status {
+    let host = live.and_then(|l| l.host);
+    Status {
+        version: env!("CARGO_PKG_VERSION").into(),
+        protocol: PROTOCOL_VERSION,
+        public_key: config.identity.public_key.to_string(),
+        port: config.transport.port,
+        focus: live.zip(host).map(|(l, h)| h.focus(l.handle)),
+        peers: config
+            .peers
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                let id = live.and_then(|l| Some((l.handle, *l.ids.get(index)?)));
+                PeerStatus {
+                    name: p.name.clone(),
+                    address: p.address.to_string(),
+                    role: ipc_role(p.role),
+                    connected: id.is_some_and(|(handle, id)| handle.is_up(id)),
+                    in_focus_cycle: p.role == Role::Client
+                        && host.zip(id).is_some_and(|(h, (_, id))| h.is_ready(id)),
+                }
+            })
+            .collect(),
+        audio: audio_settings(&config.audio),
+    }
+}
+
+/// The config's audio settings, as published for niox-session.
+fn audio_settings(audio: &niox_config::Audio) -> ipc::AudioSettings {
+    ipc::AudioSettings {
+        enabled: audio.enabled,
+        mode: match audio.mode {
+            niox_config::AudioMode::AlwaysMix => ipc::AudioMode::AlwaysMix,
+            niox_config::AudioMode::FollowFocus => ipc::AudioMode::FollowFocus,
+        },
+        latency_ms: u64::try_from(audio.latency.as_millis()).unwrap_or(u64::MAX),
+    }
 }
 
 impl Km {
@@ -206,12 +282,12 @@ impl Running {
         relay: &Arc<Relay>,
     ) -> anyhow::Result<Self> {
         let ids: Vec<PeerId> = (0..config.peers.len()).map(PeerId::new).collect();
+        // The handler updates published peers by their place in this
+        // config, so the status must have its shape before any event.
+        let initial = status(&config, None);
+        publisher.update(|s| *s = initial);
         let router = Arc::new(Mutex::new(Router {
-            roles: ids
-                .iter()
-                .zip(&config.peers)
-                .map(|(&id, p)| (id, p.role))
-                .collect(),
+            peers: routes(&ids, &config),
             host: None,
             hosts: client::Hosts::default(),
         }));
@@ -241,7 +317,7 @@ impl Running {
             endpoint,
         };
         running.set_clients(fatal, publisher)?;
-        publisher.update(|s| *s = running.status());
+        running.publish(publisher);
         Ok(running)
     }
 
@@ -280,15 +356,13 @@ impl Running {
         // they're about to get) before they can connect.
         {
             let mut router = lock(&self.router);
-            router.roles = self
-                .ids
-                .iter()
-                .zip(&self.config.peers)
-                .map(|(&id, p)| (id, p.role))
-                .collect();
+            router.peers = routes(&self.ids, &self.config);
             router
                 .hosts
                 .set(peers_with_role(&self.ids, &self.config, Role::Host));
+            // In the same step as the routes, since the handler updates
+            // published peers by their place in the config.
+            self.publish(publisher);
         }
         self.set_clients(fatal, publisher)?;
 
@@ -317,7 +391,7 @@ impl Running {
             anyhow::ensure!(got == id, "peer {:?} got an unexpected id", p.name);
         }
 
-        publisher.update(|s| *s = self.status());
+        self.publish(publisher);
         Ok(changes)
     }
 
@@ -386,30 +460,23 @@ impl Running {
             })
     }
 
+    /// Publishes the full status. It's built before the publisher is
+    /// locked: building it locks the host state, and a host step holding
+    /// that publishes focus changes.
+    fn publish(&self, publisher: &Publisher) {
+        let status = self.status();
+        publisher.update(|s| *s = status);
+    }
+
     /// The full status, as of now.
     fn status(&self) -> Status {
         let handle = self.endpoint.handle();
-        let host = self.host.as_ref();
-        Status {
-            version: env!("CARGO_PKG_VERSION").into(),
-            protocol: PROTOCOL_VERSION,
-            public_key: self.config.identity.public_key.to_string(),
-            port: self.config.transport.port,
-            focus: host.map(|h| h.focus(&handle)),
-            peers: self
-                .ids
-                .iter()
-                .zip(&self.config.peers)
-                .map(|(&id, p)| PeerStatus {
-                    name: p.name.clone(),
-                    address: p.address.to_string(),
-                    role: ipc_role(p.role),
-                    connected: handle.is_up(id),
-                    in_focus_cycle: p.role == Role::Client && host.is_some_and(|h| h.is_ready(id)),
-                })
-                .collect(),
-            audio: crate::audio_settings(&self.config.audio),
-        }
+        let live = Live {
+            handle: &handle,
+            ids: &self.ids,
+            host: self.host.as_ref(),
+        };
+        status(&self.config, Some(&live))
     }
 
     fn shutdown(self, relay: &Relay) {
@@ -459,7 +526,7 @@ fn handler(
             _ => {}
         }
         let mut router = lock(&router);
-        let Some(&role) = router.roles.get(&peer) else {
+        let Some(&Routed { role, index }) = router.peers.get(&peer) else {
             // Removed by a reload; KM has already let it go.
             return;
         };
@@ -480,10 +547,10 @@ fn handler(
             Event::Data { .. } => return,
         };
         let ready = router.host.as_ref().is_some_and(|s| lock(s).is_ready(peer));
-        drop(router);
-        let name = handle.peer_name(peer);
+        // Under the router lock, so a reload can't reorder the published
+        // peers between reading `index` and using it.
         publisher.update(|s| {
-            if let Some(p) = s.peers.iter_mut().find(|p| *p.name == *name) {
+            if let Some(p) = s.peers.get_mut(index) {
                 if let Some(connected) = connected {
                     p.connected = connected;
                 }
@@ -553,7 +620,6 @@ mod tests {
     use niox_config::{
         Audio, DEFAULT_HOTKEY, Identity, Km as KmConfig, Peer, PeerAddress, PrivateKey, Transport,
     };
-    use niox_ipc::protocol::AudioSettings;
 
     use super::*;
 
@@ -604,17 +670,10 @@ mod tests {
         }
 
         fn start(&self, peers: Vec<Peer>) -> (Running, Publisher) {
-            let publisher = Publisher::new(Status {
-                version: String::new(),
-                protocol: PROTOCOL_VERSION,
-                public_key: String::new(),
-                port: 0,
-                focus: None,
-                peers: Vec::new(),
-                audio: AudioSettings::default(),
-            });
+            let config = self.config(peers);
+            let publisher = Publisher::new(status(&config, None));
             let running = Running::start(
-                self.config(peers),
+                config,
                 Some(self.socket.try_clone().unwrap()),
                 &Stop::new().unwrap(),
                 &publisher,

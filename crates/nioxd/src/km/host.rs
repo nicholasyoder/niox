@@ -4,6 +4,7 @@
 //! device).
 
 use std::collections::BTreeMap;
+use std::os::fd::AsFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -23,15 +24,13 @@ use niox_km::{
 use niox_transport::{Event, Handle, PeerId};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::eventfd::{EfdFlags, EventFd};
 use tracing::{debug, error, info, warn};
 
 use super::{lock, send};
 
 /// How long to wait for held keys to be released before grabbing a device.
 const SETTLE: Duration = Duration::from_secs(2);
-/// Longest the timer thread sleeps between checks for overdue
-/// capabilities resends.
-const TICK: Duration = Duration::from_millis(100);
 
 /// What the capture threads, the timer thread, and the transport handler
 /// share. Each locks it for one step and carries out the outputs before
@@ -46,6 +45,16 @@ pub struct State {
     out: Vec<HostOutput<PeerId>>,
     buf: Vec<u8>,
     publisher: Publisher,
+    timer: Timer,
+}
+
+/// How a step tells the timer thread its deadline moved earlier. The
+/// thread sleeps until `due` (forever if `None`) or the eventfd is
+/// written.
+#[derive(Debug)]
+struct Timer {
+    due: Option<Instant>,
+    wake: Arc<EventFd>,
 }
 
 impl State {
@@ -80,6 +89,14 @@ impl State {
             }
         }
         self.out = out;
+        if let Some(due) = self.km.next_deadline()
+            && self.timer.due.is_none_or(|t| due < t)
+        {
+            self.timer.due = Some(due);
+            // Only fails if the counter would overflow, which leaves it
+            // readable anyway.
+            let _ = self.timer.wake.write(1);
+        }
     }
 
     /// Grows the capabilities of the device class a newly captured device
@@ -244,6 +261,8 @@ impl Host {
             local.insert(class, dev);
         }
         let km = HostKm::new(hotkey, [], classes)?;
+        let wake = EventFd::from_flags(EfdFlags::EFD_CLOEXEC | EfdFlags::EFD_NONBLOCK)
+            .context("creating the KM timer's eventfd")?;
         Ok(Self {
             state: Arc::new(Mutex::new(State {
                 km,
@@ -251,6 +270,10 @@ impl Host {
                 out: Vec::new(),
                 buf: Vec::new(),
                 publisher,
+                timer: Timer {
+                    due: None,
+                    wake: Arc::new(wake),
+                },
             })),
             startup: Some((monitor, devices)),
             handle: None,
@@ -541,14 +564,35 @@ fn capture(
     }
 }
 
-/// Resends capabilities whose acknowledgment is overdue.
+/// Resends capabilities whose acknowledgment is overdue. Sleeps until
+/// the next resend is due, or with none pending until a step schedules
+/// one (see [`State::step`]), so an idle host never wakes.
 fn timers(state: &Mutex<State>, handle: &Handle, stop: &Stop, fatal: &Stop) {
     let _fatal_on_panic = fatal.panic_guard();
+    let wake = Arc::clone(&lock(state).timer.wake);
     loop {
-        let wait = lock(state).km.next_deadline().map_or(TICK, |due| {
-            due.saturating_duration_since(Instant::now()).min(TICK)
-        });
-        if stop.wait_timeout(wait) {
+        let timeout = {
+            let mut s = lock(state);
+            // Drained under the lock, so a step that moves the deadline
+            // after this is seen by the poll below.
+            let _ = wake.read();
+            let due = s.km.next_deadline();
+            s.timer.due = due;
+            due.map_or(PollTimeout::NONE, |due| {
+                // A millisecond over, since the timeout is truncated to
+                // whole milliseconds and would wake just before the
+                // deadline.
+                let wait = due.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+                PollTimeout::try_from(wait).unwrap_or(PollTimeout::MAX)
+            })
+        };
+        let mut fds = [
+            PollFd::new(stop.fd(), PollFlags::POLLIN),
+            PollFd::new(wake.as_fd(), PollFlags::POLLIN),
+        ];
+        // An error (EINTR) just ends the sleep early.
+        let _ = poll(&mut fds, timeout);
+        if stop.is_triggered() {
             return;
         }
         lock(state).step(handle, |km, out| km.poll(Instant::now(), out));

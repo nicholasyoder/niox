@@ -42,7 +42,8 @@ nodes aren't captured".
 
 ### KM-5: per-frame allocations on the capture → send path (low)
 
-Moved to ROADMAP.md, *Review follow-ups*: "Review cleanups".
+Moved to ROADMAP.md, *Explicitly deferred*: only if profiling ever
+shows it.
 
 ### KM-6: the timer thread wakes 10 times a second forever (low)
 

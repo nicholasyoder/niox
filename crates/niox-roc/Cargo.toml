@@ -17,5 +17,6 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 
 [build-dependencies]
-bindgen = "0.73.2"
+# The bindgen pipewire-rs (niox-audio) uses, so it's built once.
+bindgen = "0.72.1"
 pkg-config = "0.3.34"

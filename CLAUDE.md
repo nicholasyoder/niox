@@ -44,7 +44,10 @@ outside tests.
   afterward. `tools/dev/deploy.sh` pushes dev builds to machines over SSH.
 - Packaging: `./build.sh [rpm|deb]` writes to `target/dist/`. The version
   in `Cargo.toml` and the newest `debian/changelog` and `rpm/niox.spec`
-  `%changelog` entries must match.
+  `%changelog` entries must match. Run `cargo audit` before each
+  release (`cargo install cargo-audit`), and keep `cargo tree -d` free
+  of a second X25519, `getrandom`, or `bindgen`: niox-config and
+  niox-transport follow `snow`'s versions, niox-roc pipewire-rs's.
 
 ## Git
 

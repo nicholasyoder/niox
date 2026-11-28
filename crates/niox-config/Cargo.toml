@@ -13,11 +13,13 @@ workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-getrandom = "0.4.3"
+# getrandom and x25519-dalek (curve25519-dalek 4) are the versions snow
+# uses, so nioxd links one of each.
+getrandom = { version = "0.3.4", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.2.3"
-x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }
 
 [dev-dependencies]
 base64 = "0.23.1"
