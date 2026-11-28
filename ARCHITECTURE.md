@@ -432,7 +432,10 @@ user session.
       doubling to 10s) and reapplies the plan.
 - **Reloading** (`SIGHUP`, i.e. `systemctl reload nioxd`, or `nioxctl
   reload`). nioxd re-reads its config; an invalid one is refused and the
-  running config kept. Otherwise the change is applied in place:
+  running config kept. Otherwise the change is applied in place. What
+  changes is worked out first, without touching anything (a pure diff of
+  the old config and ids against the new one, in `km/reload.rs`), and
+  the reply lists it, one line per change:
   - Peers are matched by public key, the thing a session is with. A peer
     whose key is unchanged keeps its session through a rename, a new
     address, or a role change; a new key is a new peer.

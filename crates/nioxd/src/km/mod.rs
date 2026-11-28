@@ -13,12 +13,13 @@
 //!
 //! # Reloading
 //!
-//! [`Km::reload`] applies a new config in place. Peers are matched by
-//! public key: one whose key is unchanged keeps its session even if its
-//! name, address, or role changed. Removed peers are released (anything
-//! held on a focused client is let go first) and dropped from the
-//! transport, and new ones start handshaking. A hotkey change takes effect
-//! once the old hotkey's keys are up. A new identity or port can't be
+//! [`Km::reload`] applies a new config in place: [`reload::diff`] works
+//! out what changed, and [`Running::apply`] carries it out. Peers are
+//! matched by public key: one whose key is unchanged keeps its session
+//! even if its name, address, or role changed. Removed peers are released
+//! (anything held on a focused client is let go first) and dropped from
+//! the transport, and new ones start handshaking. A hotkey change takes
+//! effect once the old hotkey's keys are up. A new identity or port can't be
 //! applied to a running transport, so those restart KM as a whole.
 //!
 //! Audio bodies don't touch KM: the transport handler passes them
@@ -34,13 +35,14 @@
 
 mod client;
 mod host;
+mod reload;
 
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context as _;
-use niox_config::{Config, Peer, Role};
+use niox_config::{Config, Role};
 use niox_ipc::protocol::PROTOCOL_VERSION;
 use niox_ipc::{self as ipc, PeerStatus, Publisher, Status};
 use niox_km::device::Stop;
@@ -263,59 +265,15 @@ impl Running {
 
         changes.extend(audio_change(&self.config, &config));
 
-        // Match peers by public key: the key is what a session is with.
-        let old: Vec<(PeerId, Peer)> = self
-            .ids
-            .iter()
-            .copied()
-            .zip(self.config.peers.iter().cloned())
-            .collect();
-        let mut next_id = self.endpoint.next_peer_id();
-        let mut ids = Vec::with_capacity(config.peers.len());
-        let mut added = Vec::new();
-        for peer in &config.peers {
-            match old.iter().find(|(_, o)| o.public_key == peer.public_key) {
-                Some((id, o)) => {
-                    ids.push(*id);
-                    if o.name != peer.name {
-                        changes.push(format!("peer {:?} renamed to {:?}", o.name, peer.name));
-                    }
-                    if o.address != peer.address {
-                        changes.push(format!(
-                            "peer {:?} address changed to {}",
-                            peer.name, peer.address
-                        ));
-                    }
-                    if o.role != peer.role {
-                        changes.push(format!(
-                            "peer {:?} role changed to {}",
-                            peer.name,
-                            peer.role.as_str()
-                        ));
-                    }
-                }
-                None => {
-                    ids.push(next_id);
-                    added.push((next_id, peer.clone()));
-                    next_id = PeerId::new(next_id.index() + 1);
-                    changes.push(format!(
-                        "peer {:?} added ({}, {})",
-                        peer.name,
-                        peer.role.as_str(),
-                        peer.address
-                    ));
-                }
-            }
-        }
-        let removed: Vec<(PeerId, Peer)> = old
-            .into_iter()
-            .filter(|(id, _)| !ids.contains(id))
-            .collect();
-        for (_, p) in &removed {
-            changes.push(format!("peer {:?} removed", p.name));
-        }
-        let old_config = std::mem::replace(&mut self.config, config);
-        self.ids = ids;
+        let diff = reload::diff(
+            &self.config,
+            &self.ids,
+            self.endpoint.next_peer_id(),
+            &config,
+        );
+        changes.extend(diff.describe(&config));
+        self.config = config;
+        self.ids.clone_from(&diff.ids);
 
         // KM first, while removed peers' sessions are still up: release
         // whatever is held on them, and route new peers' events (by the ids
@@ -335,24 +293,19 @@ impl Running {
         self.set_clients(fatal, publisher)?;
 
         // Then the transport.
-        for (id, p) in &removed {
+        for (id, p) in &diff.removed {
             self.endpoint
                 .remove_peer(*id)
                 .with_context(|| format!("removing peer {:?}", p.name))?;
         }
-        for (id, p) in self.ids.iter().zip(&self.config.peers) {
-            if let Some(o) = old_config
-                .peers
-                .iter()
-                .find(|o| o.public_key == p.public_key)
-                && (o.name != p.name || o.address != p.address)
-            {
-                self.endpoint
-                    .update_peer(*id, &p.name, p.address.clone())
-                    .with_context(|| format!("updating peer {:?}", p.name))?;
-            }
+        for k in diff.kept.iter().filter(|k| k.updated(&self.config)) {
+            let p = k.peer(&self.config);
+            self.endpoint
+                .update_peer(k.id, &p.name, p.address.clone())
+                .with_context(|| format!("updating peer {:?}", p.name))?;
         }
-        for (id, p) in added {
+        for &index in &diff.added {
+            let (id, p) = (self.ids[index], &self.config.peers[index]);
             let got = self
                 .endpoint
                 .add_peer(PeerSpec {
@@ -590,4 +543,152 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A thread that panicked while holding the lock has already triggered
     // shutdown; the state is still consistent enough to release keys.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use niox_config::{
+        Audio, DEFAULT_HOTKEY, Identity, Km as KmConfig, Peer, PeerAddress, PrivateKey, Transport,
+    };
+    use niox_ipc::protocol::AudioSettings;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A machine on loopback: its identity and its bound socket.
+    struct Node {
+        key: PrivateKey,
+        socket: UdpSocket,
+    }
+
+    impl Node {
+        fn new() -> Self {
+            Self {
+                key: PrivateKey::generate().unwrap(),
+                socket: UdpSocket::bind("127.0.0.1:0").unwrap(),
+            }
+        }
+
+        fn port(&self) -> u16 {
+            self.socket.local_addr().unwrap().port()
+        }
+
+        /// This node as a peer of another, at `address`. Role `host` on
+        /// both sides keeps the host side (which grabs real devices) off.
+        fn as_peer(&self, name: &str, address: &str) -> Peer {
+            Peer {
+                name: name.into(),
+                address: PeerAddress::parse(address, 0).unwrap(),
+                public_key: self.key.public_key(),
+                role: Role::Host,
+            }
+        }
+
+        fn config(&self, peers: Vec<Peer>) -> Config {
+            Config {
+                identity: Identity {
+                    private_key: self.key.clone(),
+                    public_key: self.key.public_key(),
+                },
+                transport: Transport { port: self.port() },
+                km: KmConfig {
+                    hotkey: DEFAULT_HOTKEY,
+                },
+                audio: Audio::default(),
+                peers,
+            }
+        }
+
+        fn start(&self, peers: Vec<Peer>) -> (Running, Publisher) {
+            let publisher = Publisher::new(Status {
+                version: String::new(),
+                protocol: PROTOCOL_VERSION,
+                public_key: String::new(),
+                port: 0,
+                focus: None,
+                peers: Vec::new(),
+                audio: AudioSettings::default(),
+            });
+            let running = Running::start(
+                self.config(peers),
+                Some(self.socket.try_clone().unwrap()),
+                &Stop::new().unwrap(),
+                &publisher,
+                &Arc::new(Relay::default()),
+            )
+            .unwrap();
+            (running, publisher)
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn reload_renames_and_readdresses_a_connected_peer_without_a_new_session() {
+        let (a, b) = (Node::new(), Node::new());
+        let (mut ra, pa) = a.start(vec![b.as_peer("b", &format!("127.0.0.1:{}", b.port()))]);
+        let (rb, pb) = b.start(vec![a.as_peer("a", &format!("127.0.0.1:{}", a.port()))]);
+        let (b_id, a_id) = (ra.ids[0], rb.ids[0]);
+        wait_until("the session", || {
+            ra.endpoint.is_up(b_id) && rb.endpoint.is_up(a_id)
+        });
+
+        // Keep watching B's side of the session from another thread
+        // while A reloads: it must never go down.
+        let handle = rb.endpoint.handle();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let mut downs = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    downs += usize::from(!handle.is_up(a_id));
+                    thread::sleep(Duration::from_millis(1));
+                }
+                downs
+            })
+        };
+
+        let new = a.config(vec![b.as_peer("bee", &format!("localhost:{}", b.port()))]);
+        let changes = ra.apply(new, &Stop::new().unwrap(), &pa).unwrap();
+        assert_eq!(
+            changes,
+            [
+                "peer \"b\" renamed to \"bee\"".to_string(),
+                format!("peer \"bee\" address changed to localhost:{}", b.port()),
+            ]
+        );
+
+        // Same id, same session: up straight away, with no handshake.
+        assert_eq!(ra.ids, [b_id]);
+        assert!(ra.endpoint.is_up(b_id));
+        assert_eq!(&*ra.endpoint.peer_name(b_id), "bee");
+        assert_eq!(ra.endpoint.peer_id("b"), None);
+        let status = pa.status();
+        assert_eq!(status.peers.len(), 1);
+        assert_eq!(status.peers[0].name, "bee");
+        assert_eq!(status.peers[0].address, format!("localhost:{}", b.port()));
+        assert!(status.peers[0].connected);
+
+        // Traffic keeps flowing on it, and neither side ever saw it drop.
+        thread::sleep(Duration::from_millis(500));
+        assert!(ra.endpoint.is_up(b_id));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(watcher.join().unwrap(), 0, "B saw the session go down");
+        assert!(pb.status().peers[0].connected);
+
+        let relay = Relay::default();
+        ra.shutdown(&relay);
+        rb.shutdown(&relay);
+    }
 }

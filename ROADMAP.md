@@ -77,20 +77,7 @@ came from is named in parentheses.
 
 - [x] **Hot-plug stalls all input while the passthrough device is recreated** — the new passthrough device is built, and the old one destroyed, outside the `host::State` lock; only the swap happens under it. (KM-2.)
 
-- [ ] **nioxd: reload tests** — nioxd has no tests, and the in-place
-  reload (`Running::apply` in `nioxd/src/km/mod.rs`) is the riskiest of
-  it: peers matched by public key, new ids routed before the transport
-  adds them, the host side starting and stopping, a removed focused
-  client released first. Later items here (device classes) and the
-  config-edits step change or lean on it, so cover it first. Split the
-  reload diff out of `apply` into a pure function (old config and ids,
-  new config → peers kept, renamed, re-roled, readdressed, added,
-  removed, and whether the host side starts or stops) and unit-test its
-  cases. Add a loopback test with two endpoints on `127.0.0.1` for a
-  reload that renames and readdresses a connected peer. (Review finding
-  XC-1.)
-  *Verification*: the new tests cover each kind of peer change, and a
-  rename or readdress keeps the peer's session up.
+- [x] **nioxd: reload tests** — the reload diff is a pure function (`km/reload.rs`) with unit tests for each kind of peer change and the host side starting and stopping; a loopback test renames and readdresses a connected peer and keeps its session. (XC-1.)
 
 - [ ] **Verify the unioned virtual device on a touchpad host** — a host
   with a touchpad may make libinput treat its single unioned virtual
