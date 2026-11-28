@@ -100,14 +100,7 @@ came from is named in parentheses.
   (`tools/testvm/fake-keyboard.py`); only the real-USB-keyboard check
   remains.
 
-- [ ] **Measure KM latency under CPU load** — the capture and driver
-  threads run at default priority, and `RestrictRealtime=yes` rules out
-  realtime scheduling, so a busy host or client may add milliseconds
-  per event. Measure event-to-uinput latency under `stress-ng --cpu
-  $(nproc)` with the unit as it is, with `Nice=-10`, and with
-  `CPUSchedulingPolicy=fifo` (plus `CPUSchedulingPriority=` and
-  `RestrictRealtime=no`). Change `nioxd.service` only if the difference
-  is real. (KM-3, medium if it is.)
+- [x] **Measure KM latency under CPU load** — measured on the VMs (`tools/testvm/km-latency.sh`, 2×3000 frames per case): under `stress-ng --cpu $(nproc)` the stock unit keeps p50 under 120µs and p99 under 0.75ms, with a worst frame of 2.2ms; `Nice=-10` changes nothing consistently; `CPUSchedulingPolicy=fifo` cuts p99 to about 0.13ms and the worst to 1ms, too little to be felt for giving up `RestrictRealtime=yes`, so the unit is unchanged. (KM-3, low.)
 
 - [ ] **Transport: rekeying** — a session lives as long as the link,
   possibly weeks, so one session key read from memory decrypts

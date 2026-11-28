@@ -82,6 +82,12 @@ All verified working:
   them as lines arrive on stdin (see its docstring). Careful with
   `system 142` (`KEY_SLEEP`): it suspends whichever machine gets it; a
   suspended VM wakes on `virsh send-key <vm> KEY_LEFTSHIFT`.
+- KM latency: `km-latency.sh [frames] [variant...]` measures
+  event-to-uinput latency (host-local passthrough and host to
+  `niox-client-a`) for the stock unit, `Nice=-10`, and SCHED_FIFO, idle
+  and under `stress-ng --cpu $(nproc)`, with `km-latency.py` on the VMs
+  (see its docstring). Needs `niox-host` and `niox-client-a` running and
+  paired, and `stress-ng` installed on both.
 - Serial console (e.g. a stuck kickstart): `python3 -I serial-peek.py <vm> [secs]`.
 - Reset: `virsh snapshot-revert <vm> clean` (snapshot taken shut off,
   right after install; then `virsh start <vm>`).
