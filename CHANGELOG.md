@@ -18,6 +18,14 @@ and `debian/changelog` carry a one-line summary of each release.
   a key combination on the host's keyboards and prints its key codes,
   ready for `nioxctl set km.hotkey`. The keys pressed go nowhere else,
   and the current hotkey doesn't switch focus meanwhile.
+- **Tray icon** (niox-session): shows where keyboard/mouse focus is, or
+  on a client whether a host's focus is on it, and whether nioxd is
+  running. Its menu switches focus, mutes a client's audio (until
+  niox-session restarts), and toggles audio following focus. With no
+  tray on the desktop, it appears once there is one.
+- `nioxctl status` on a client shows a host whose focus is on it ("has
+  focus here"). Hosts now tell clients when focus moves to or away from
+  them; an older client ignores this.
 
 ## 0.2.2 — 2026-11-28
 

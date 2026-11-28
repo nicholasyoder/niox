@@ -23,3 +23,7 @@ override_dh_auto_install:
 	install -Dm644 dist/niox.firewalld.xml debian/niox/usr/lib/firewalld/services/niox.xml
 	install -dm755 debian/niox/etc/niox
 	install -Dm755 target/release/niox-session debian/niox-session/usr/bin/niox-session
+	install -Dm644 dist/icons/niox.svg debian/niox-session/usr/share/icons/hicolor/scalable/apps/niox.svg
+	install -Dm644 -t debian/niox-session/usr/share/icons/hicolor/symbolic/apps \
+		dist/icons/niox-symbolic.svg dist/icons/niox-shared-symbolic.svg \
+		dist/icons/niox-offline-symbolic.svg

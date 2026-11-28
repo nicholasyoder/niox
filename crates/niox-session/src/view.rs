@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use niox_ipc::{AudioSettings, Event, Role, Status, Target};
+use niox_ipc::{AudioSettings, Event, PeerStatus, Role, Status, Target};
 
 /// nioxd's state, as far as niox-session cares.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,6 +27,10 @@ pub struct Peer {
     pub role: Role,
     /// An encrypted session with the peer is up.
     pub connected: bool,
+    /// For a client: connected and ready to take focus.
+    pub in_focus_cycle: bool,
+    /// For a host: its focus is on this machine.
+    pub focused: bool,
 }
 
 /// One difference between two views, for logging and (later) for the
@@ -52,15 +56,7 @@ impl View {
     pub fn from_status(status: &Status) -> Self {
         Self {
             focus: status.focus.clone(),
-            peers: status
-                .peers
-                .iter()
-                .map(|p| Peer {
-                    name: p.name.clone(),
-                    role: p.role,
-                    connected: p.connected,
-                })
-                .collect(),
+            peers: status.peers.iter().map(Peer::from_status).collect(),
             audio: status.audio,
         }
     }
@@ -72,8 +68,7 @@ impl View {
             Event::Focus { focus } => new.focus = Some(focus.clone()),
             Event::Peer(status) => {
                 if let Some(peer) = new.peers.iter_mut().find(|p| p.name == status.name) {
-                    peer.role = status.role;
-                    peer.connected = status.connected;
+                    *peer = Peer::from_status(status);
                 }
             }
             Event::Status(status) => new = Self::from_status(status),
@@ -89,6 +84,33 @@ impl View {
         let changes = diff(self, &new);
         *self = new;
         changes
+    }
+}
+
+impl Peer {
+    fn from_status(status: &PeerStatus) -> Self {
+        Self {
+            name: status.name.clone(),
+            role: status.role,
+            connected: status.connected,
+            in_focus_cycle: status.in_focus_cycle,
+            focused: status.focused,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Peer {
+    /// A peer as nioxd would report it: a connected client is in the
+    /// focus cycle, and no host has focus here.
+    pub fn new(name: &str, role: Role, connected: bool) -> Self {
+        Self {
+            name: name.into(),
+            role,
+            connected,
+            in_focus_cycle: connected && role == Role::Client,
+            focused: false,
+        }
     }
 }
 
@@ -164,7 +186,6 @@ impl fmt::Display for Change {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use niox_ipc::PeerStatus;
     use niox_ipc::protocol::PROTOCOL_VERSION;
 
     fn peer(name: &str, role: Role, connected: bool) -> PeerStatus {
@@ -204,16 +225,8 @@ mod tests {
         assert_eq!(
             view.peers,
             vec![
-                Peer {
-                    name: "a".into(),
-                    role: Role::Client,
-                    connected: true
-                },
-                Peer {
-                    name: "b".into(),
-                    role: Role::Host,
-                    connected: false
-                },
+                Peer::new("a", Role::Client, true),
+                Peer::new("b", Role::Host, false),
             ]
         );
     }
@@ -272,11 +285,7 @@ mod tests {
                     name: "b".into(),
                     role: Role::Host
                 },
-                Change::Added(Peer {
-                    name: "c".into(),
-                    role: Role::Host,
-                    connected: false
-                }),
+                Change::Added(Peer::new("c", Role::Host, false)),
             ]
         );
     }
@@ -332,12 +341,7 @@ mod tests {
             "focus: host (this machine)"
         );
         assert_eq!(
-            Change::Added(Peer {
-                name: "desk".into(),
-                role: Role::Client,
-                connected: false
-            })
-            .to_string(),
+            Change::Added(Peer::new("desk", Role::Client, false)).to_string(),
             "peer desk (client) added, disconnected"
         );
     }

@@ -13,16 +13,20 @@
 //! player for each client sending to it. The `[audio]` settings come
 //! from nioxd too, and a reload applies them.
 //!
+//! It shows the tray icon ([`tray`]) too, from the same view.
+//!
 //! nioxd never depends on it. When nioxd isn't there (stopped,
 //! restarting, or not installed yet), niox-session waits and reconnects
 //! with backoff; whatever changed while it was away is reported once the
 //! new snapshot arrives.
 
 mod audio;
+mod tray;
 mod view;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -34,6 +38,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
 use crate::audio::Audio;
+use crate::tray::Tray;
 use crate::view::{Change, View};
 
 /// The first wait before reconnecting to nioxd; doubles up to
@@ -53,9 +58,17 @@ fn main() {
     init_logging();
     let args = Args::parse();
     info!(socket = %args.socket.display(), "starting");
-    let audio = Audio::start();
+    let audio = Arc::new(Audio::start());
     stop_cleanly_on_signals(&audio);
-    follow(&args.socket, &audio)
+    let (actions, picked) = mpsc::channel();
+    let tray = Tray::start(actions);
+    tray::spawn_actions(
+        args.socket.clone(),
+        Arc::clone(&audio),
+        tray.clone(),
+        picked,
+    );
+    follow(&args.socket, &audio, &tray)
 }
 
 /// On SIGTERM (`systemctl --user stop`) or SIGINT, removes the niox sink
@@ -84,18 +97,24 @@ fn stop_cleanly_on_signals(audio: &Audio) {
 
 /// Follows nioxd's status for as long as the process runs, reconnecting
 /// whenever the connection ends.
-fn follow(socket: &Path, audio: &Audio) -> ! {
+fn follow(socket: &Path, audio: &Audio, tray: &Tray) -> ! {
     let mut view = View::default();
     let mut retry = RETRY_MIN;
     // The last connection failure, so a nioxd that stays away is logged
     // once rather than on every attempt.
     let mut failing: Option<String> = None;
     loop {
-        let result = session(socket, &mut view, audio, &mut failing, &mut |change| {
-            info!("{change}")
-        });
+        let result = session(
+            socket,
+            &mut view,
+            audio,
+            tray,
+            &mut failing,
+            &mut |change| info!("{change}"),
+        );
         // Without nioxd there's no channel, so no audio to send.
         audio.set_channel(None, &view);
+        tray.set_view(None);
         match result {
             Ok(()) => {
                 info!("nioxd closed the connection (stopped or restarting); reconnecting");
@@ -120,11 +139,13 @@ fn follow(socket: &Path, audio: &Audio) -> ! {
 /// One connection to nioxd: ask for the audio channel and subscribe, then
 /// apply events until it ends, passing each change in `view` (and each
 /// grant or loss of the audio channel) to `report`, and keeping `audio`
-/// in line with them. Returns `Ok` when nioxd closes the connection.
+/// and `tray` in line with them. Returns `Ok` when nioxd closes the
+/// connection.
 fn session(
     socket: &Path,
     view: &mut View,
     audio: &Audio,
+    tray: &Tray,
     failing: &mut Option<String>,
     report: &mut dyn FnMut(&Change),
 ) -> Result<(), ClientError> {
@@ -150,6 +171,7 @@ fn session(
         report(&change);
     }
     audio.update(view);
+    tray.set_view(Some(view));
     while let Some(event) = events.next_event()? {
         if let Event::Audio { granted } = event {
             let channel: Option<AudioChannel> = events.take_audio_channel();
@@ -164,6 +186,7 @@ fn session(
             report(&change);
         }
         audio.update(view);
+        tray.set_view(Some(view));
     }
     Ok(())
 }
@@ -275,9 +298,16 @@ mod tests {
             let path = path.clone();
             thread::spawn(move || {
                 let mut view = View::default();
-                let result = session(&path, &mut view, &Audio::none(), &mut None, &mut |c| {
-                    tx.send(c.clone()).unwrap();
-                });
+                let result = session(
+                    &path,
+                    &mut view,
+                    &Audio::none(),
+                    &Tray::none(),
+                    &mut None,
+                    &mut |c| {
+                        tx.send(c.clone()).unwrap();
+                    },
+                );
                 (result.is_ok(), view)
             })
         };
@@ -308,6 +338,7 @@ mod tests {
             &dir.path().join("niox.sock"),
             &mut View::default(),
             &Audio::none(),
+            &Tray::none(),
             &mut None,
             &mut |_| {},
         );

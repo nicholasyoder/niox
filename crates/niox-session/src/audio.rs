@@ -8,7 +8,11 @@
 //! granted, revoked for another user, or nioxd gone) the plan is empty:
 //! the sink goes away and the default output goes back to a real one, so
 //! the machine's audio is never sent nowhere.
+//!
+//! A host's clients can also be muted by hand (from the tray), which
+//! lasts until niox-session stops: it's runtime state, not config.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -28,6 +32,15 @@ type Slot = Arc<Mutex<Option<Arc<AudioChannel>>>>;
 pub struct Audio {
     engine: Option<Arc<Engine>>,
     channel: Slot,
+    planned: Mutex<Planned>,
+}
+
+/// What the plan is made from, besides the channel.
+#[derive(Debug, Default)]
+struct Planned {
+    view: View,
+    /// Clients muted by hand, by name.
+    muted: BTreeSet<String>,
 }
 
 impl Audio {
@@ -70,7 +83,11 @@ impl Audio {
                 None
             }
         };
-        Self { engine, channel }
+        Self {
+            engine,
+            channel,
+            planned: Mutex::default(),
+        }
     }
 
     /// No engine: tests, which have no PipeWire.
@@ -79,6 +96,7 @@ impl Audio {
         Self {
             engine: None,
             channel: Arc::default(),
+            planned: Mutex::default(),
         }
     }
 
@@ -109,16 +127,42 @@ impl Audio {
     /// Brings the streams in line with `view` (and whether the channel is
     /// held).
     pub fn update(&self, view: &View) {
-        let plan = plan(view, lock(&self.channel).is_some());
+        let mut planned = lock(&self.planned);
+        planned.view.clone_from(view);
+        self.replan(&planned);
+    }
+
+    /// Mutes or unmutes the client named `peer`, by hand.
+    pub fn set_muted(&self, peer: &str, muted: bool) {
+        let mut planned = lock(&self.planned);
+        let changed = if muted {
+            planned.muted.insert(peer.to_owned())
+        } else {
+            planned.muted.remove(peer)
+        };
+        if changed {
+            info!(peer, "{}", if muted { "muted" } else { "unmuted" });
+            self.replan(&planned);
+        }
+    }
+
+    /// The clients muted by hand.
+    pub fn muted(&self) -> BTreeSet<String> {
+        lock(&self.planned).muted.clone()
+    }
+
+    fn replan(&self, planned: &Planned) {
+        let granted = lock(&self.channel).is_some();
+        let plan = plan(&planned.view, granted, &planned.muted);
         if let Some(engine) = &self.engine {
             engine.set_plan(plan);
         }
     }
 }
 
-/// What to run, given what nioxd says and whether this niox-session
-/// holds the audio channel.
-pub fn plan(view: &View, granted: bool) -> Plan {
+/// What to run, given what nioxd says, whether this niox-session holds
+/// the audio channel, and the clients muted by hand.
+pub fn plan(view: &View, granted: bool, muted: &BTreeSet<String>) -> Plan {
     let latency = Duration::from_millis(view.audio.latency_ms);
     if !granted || !view.audio.enabled {
         return Plan {
@@ -134,15 +178,16 @@ pub fn plan(view: &View, granted: bool) -> Plan {
             .collect()
     };
     let receive_from: Vec<String> = named(Role::Client, false);
-    let muted = match view.audio.mode {
-        AudioMode::AlwaysMix => Vec::new(),
+    let unfocused = |name: &str| match view.audio.mode {
+        AudioMode::AlwaysMix => false,
         // Only the focused client is heard; with focus on the host, none.
-        AudioMode::FollowFocus => receive_from
-            .iter()
-            .filter(|name| !matches!(&view.focus, Some(Target::Client(f)) if f == *name))
-            .cloned()
-            .collect(),
+        AudioMode::FollowFocus => !matches!(&view.focus, Some(Target::Client(f)) if f == name),
     };
+    let muted = receive_from
+        .iter()
+        .filter(|name| muted.contains(*name) || unfocused(name))
+        .cloned()
+        .collect();
     Plan {
         // Only hosts that are there: with none, the machine's audio stays
         // on its own outputs.
@@ -184,11 +229,7 @@ mod tests {
     use crate::view::Peer;
 
     fn view(enabled: bool) -> View {
-        let peer = |name: &str, role, connected| Peer {
-            name: name.into(),
-            role,
-            connected,
-        };
+        let peer = Peer::new;
         View {
             focus: None,
             peers: vec![
@@ -208,7 +249,7 @@ mod tests {
     #[test]
     fn sends_to_connected_hosts_and_hears_every_client() {
         assert_eq!(
-            plan(&view(true), true),
+            plan(&view(true), true, &BTreeSet::new()),
             Plan {
                 send_to: vec!["office".into()],
                 receive_from: vec!["desk".into(), "laptop".into()],
@@ -227,7 +268,7 @@ mod tests {
                 focus,
                 ..view.clone()
             };
-            plan(&view, true).muted
+            plan(&view, true, &BTreeSet::new()).muted
         };
         assert_eq!(
             muted(Some(Target::Client("desk".into()))),
@@ -246,7 +287,18 @@ mod tests {
         // Every client is heard in always-mix, wherever focus is.
         view.audio.mode = AudioMode::AlwaysMix;
         view.focus = Some(Target::Host);
-        assert!(plan(&view, true).muted.is_empty());
+        assert!(plan(&view, true, &BTreeSet::new()).muted.is_empty());
+    }
+
+    #[test]
+    fn clients_muted_by_hand_stay_muted_in_either_mode() {
+        let mut view = view(true);
+        let muted = BTreeSet::from(["laptop".to_owned(), "gone".to_owned()]);
+        // Only configured clients, in config order.
+        assert_eq!(plan(&view, true, &muted).muted, ["laptop"]);
+        view.audio.mode = AudioMode::FollowFocus;
+        view.focus = Some(Target::Client("laptop".into()));
+        assert_eq!(plan(&view, true, &muted).muted, ["desk", "laptop"]);
     }
 
     #[test]
@@ -255,7 +307,7 @@ mod tests {
             latency: Duration::from_millis(150),
             ..Plan::default()
         };
-        assert_eq!(plan(&view(true), false), empty);
-        assert_eq!(plan(&view(false), true), empty);
+        assert_eq!(plan(&view(true), false, &BTreeSet::new()), empty);
+        assert_eq!(plan(&view(false), true, &BTreeSet::new()), empty);
     }
 }

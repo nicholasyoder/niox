@@ -4,7 +4,11 @@
 niox.svg is the full-color app icon. niox-symbolic.svg is the single-color
 tray icon: KDE recolors it through the current-color-scheme stylesheet, GTK
 through the -symbolic name. GTK's recoloring only fills shapes, so it must
-have no strokes. Edit this script, not the SVGs, and rerun it.
+have no strokes. The tray also shows two variants of it:
+niox-shared-symbolic.svg (the disk tinted) while this machine's keyboard and
+mouse drive another machine, or another's drive this one, and
+niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached.
+Edit this script, not the SVGs, and rerun it.
 """
 import colorsys, math, os, sys
 out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../dist/icons")
@@ -25,16 +29,25 @@ def circ(c, r, sweep=0):
 def arrows(c, *a):
     return " ".join(arrow(c,*a,ang) for ang in (180,-SPREAD,SPREAD))
 STYLE = 'class="ColorScheme-Text" style="fill:currentColor"'
-open(f"{out}/niox-symbolic.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
+def symbolic(name, opacity=1, disk=None):
+    # disk: the inner disk's opacity, if it's filled
+    fill = f'\n <path {STYLE} opacity="{disk}" d="{circ(8,6.1)}"/>' if disk else ""
+    body = f''' <path {STYLE} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>{fill}
+ <path {STYLE} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
+    if opacity != 1:
+        body = f' <g opacity="{opacity}">\n{body}\n </g>'
+    open(f"{out}/{name}","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
  <defs>
   <style id="current-color-scheme" type="text/css">
    .ColorScheme-Text {{ color:#444444; }}
   </style>
  </defs>
- <path {STYLE} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>
- <path {STYLE} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>
+{body}
 </svg>
 ''')
+symbolic("niox-symbolic.svg")
+symbolic("niox-shared-symbolic.svg", disk=0.4)
+symbolic("niox-offline-symbolic.svg", opacity=0.4)
 # app icon: ring HSL(220,100,30), disk HSL(220,100,85), black arrows; ring lit from the top left, disk the opposite way so it looks inset
 open(f"{out}/niox.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" version="1.1">
  <defs>

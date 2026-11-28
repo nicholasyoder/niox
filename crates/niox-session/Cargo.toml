@@ -1,6 +1,6 @@
 [package]
 name = "niox-session"
-description = "niox user-session service: the optional half of niox that needs a logged-in user (audio)"
+description = "niox user-session service: the optional half of niox that needs a logged-in user (audio, tray icon)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 niox-audio.workspace = true
 niox-ipc.workspace = true
 signal-hook = "0.4.6"

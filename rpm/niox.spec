@@ -44,15 +44,17 @@ Requires:       %{name}%{?_isa} = %{version}-%{release}
 Requires:       pipewire
 Requires:       wireplumber
 Requires:       pipewire-pulseaudio
+# The tray icon's theme directories.
+Requires:       hicolor-icon-theme
 
 %description session
 niox-session is the optional, unprivileged half of niox, run per user
 under systemctl --user. It carries audio over nioxd's encrypted
 transport: a client's system audio plays on its host, mixed with the
-host's other clients or following keyboard/mouse focus. It's a separate
-package so that keyboard/mouse-only installs don't need libroc or
-libpipewire. The user unit is enabled for every user and starts for
-members of the niox group.
+host's other clients or following keyboard/mouse focus. It also shows
+the tray icon. It's a separate package so that keyboard/mouse-only
+installs don't need libroc or libpipewire. The user unit is enabled for
+every user and starts for members of the niox group.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -75,6 +77,11 @@ install -Dm755 target/release/nioxctl %{buildroot}%{_bindir}/nioxctl
 install -Dm755 target/release/niox-session %{buildroot}%{_bindir}/niox-session
 install -Dm644 dist/nioxd.service %{buildroot}%{_unitdir}/nioxd.service
 install -Dm644 dist/niox-session.service %{buildroot}%{_userunitdir}/niox-session.service
+install -Dm644 dist/icons/niox.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/niox.svg
+for icon in niox niox-shared niox-offline; do
+    install -Dm644 dist/icons/$icon-symbolic.svg \
+        %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/$icon-symbolic.svg
+done
 install -Dm644 dist/niox.sysusers %{buildroot}%{_sysusersdir}/niox.conf
 install -Dm644 dist/niox.firewalld.xml %{buildroot}%{_prefix}/lib/firewalld/services/niox.xml
 # nioxd writes niox.toml (with a fresh keypair) on first start. It's not a
@@ -124,6 +131,8 @@ fi
 %license LICENSE
 %{_bindir}/niox-session
 %{_userunitdir}/niox-session.service
+%{_datadir}/icons/hicolor/scalable/apps/niox.svg
+%{_datadir}/icons/hicolor/symbolic/apps/niox*-symbolic.svg
 
 %changelog
 * Sat Nov 28 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.2.2-1

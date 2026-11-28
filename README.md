@@ -18,8 +18,9 @@ niox replaces [NKMS](https://github.com/nicholasyoder/nkms)
 **Status:** keyboard/mouse (multiple clients, device hot-plug, login
 screen) and audio (each client's output mixed on the host, optionally
 following focus) are done, packaged as RPMs and
-`.deb`s. Next up is a tray icon and settings window; until then, setup
-is a TOML file and `nioxctl`. Linux only: Fedora is the primary target,
+`.deb`s, with a tray icon for switching focus and muting clients. Next
+up is a settings window; until then, setup is a TOML file and
+`nioxctl`. Linux only: Fedora is the primary target,
 Debian secondary, and macOS is deferred. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design and
 [ROADMAP.md](ROADMAP.md) for progress.
@@ -85,6 +86,11 @@ for members of the `niox` group (step 1 above). On a client, it makes a
 host, each client's audio plays to the default output. `[audio]` in
 `niox.toml` turns it off or switches it to follow keyboard/mouse focus
 (see ARCHITECTURE.md's Config section).
+
+niox-session also shows a tray icon (where the desktop has a tray: KDE
+Plasma, or GNOME with the AppIndicator extension). It shows where
+keyboard/mouse focus is, and its menu switches focus, mutes a client's
+audio until niox-session restarts, and toggles audio following focus.
 
 A headless host, where nobody logs in, needs a user to run it:
 
