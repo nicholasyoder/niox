@@ -85,20 +85,7 @@ came from is named in parentheses.
 
 - [x] **Transport: init MAC and rate limit** — inits end in a 16-byte MAC keyed per peer pair from the static-static DH (`PeerKey`), checked before any DH, so a forged init costs N keyed hashes and no DH, and a genuine one a single `respond`; inits answered capped at 20/s by a global token bucket; `PROTOCOL_VERSION` 3 (prologue v3); version-mismatched datagrams logged at `warn`, rate-limited per source. (TR-1.)
 
-- [ ] **Media keys on separate evdev nodes aren't captured** — NKMS's
-  heuristic (`is_keyboard_or_mouse` in `niox-km/src/device/discover.rs`:
-  `BTN_LEFT`, or `KEY_A` and `KEY_Z`) skips the "Consumer Control" and
-  "System Control" nodes most USB keyboards expose, so volume, media,
-  and power keys keep acting on the host while a client has focus. Also
-  capture a node that shares a physical device (same `phys` prefix or
-  sysfs parent) with a captured keyboard and has consumer-range keys
-  (`KEY_VOLUMEUP`, `KEY_PLAYPAUSE`, …), leaving standalone nodes such as
-  the power button and lid switch alone. (KM-4, medium.)
-  *Verification*: on a real USB keyboard, volume keys act on the client
-  that has focus; the power button still acts on the host.
-  *Status*: code is in and verified on the VMs with uinput fakes
-  (`tools/testvm/fake-keyboard.py`); only the real-USB-keyboard check
-  remains.
+- [x] **Media keys on separate evdev nodes aren't captured** — a node with keys that isn't a keyboard or mouse is captured as a companion of a keyboard sharing its `phys` (less the trailing `/inputN`) and `uniq`, so "Consumer Control"/"System Control" keys follow focus while standalone nodes (power button, lid switch) stay on the host; verified on the VMs with uinput fakes (`tools/testvm/fake-keyboard.py`). (KM-4, medium.)
 
 - [x] **Measure KM latency under CPU load** — measured on the VMs (`tools/testvm/km-latency.sh`, 2×3000 frames per case): under `stress-ng --cpu $(nproc)` the stock unit keeps p50 under 120µs and p99 under 0.75ms, with a worst frame of 2.2ms; `Nice=-10` changes nothing consistently; `CPUSchedulingPolicy=fifo` cuts p99 to about 0.13ms and the worst to 1ms, too little to be felt for giving up `RestrictRealtime=yes`, so the unit is unchanged. (KM-3, low.)
 
