@@ -112,26 +112,7 @@ There's no network-facing control. A headless machine, or one at the
 login screen, is configured with `nioxctl` (over SSH if need be) or by
 editing the config file.
 
-- [ ] **Control API: config edits** — nioxd edits its own config on
-  request, so no front end ever writes the file:
-  - Requests on the control socket to read the editable config (no
-    private key) and to add, change, or remove a peer and set `[km]` and
-    `[audio]` fields. Each edit carries the revision it was made
-    against; nioxd rejects it if the file has changed since (a hand edit,
-    another front end).
-  - nioxd applies an edit to the file as written (`toml_edit`, keeping
-    comments and layout), validates the result with `niox-config`,
-    writes it atomically, then reloads as if sent SIGHUP. A failed
-    validation leaves the file untouched and names the field, as at
-    load.
-  - `nioxctl` subcommands covering the same edits (e.g. `nioxctl peer
-    add|set|remove`, `nioxctl set audio.mode follow-focus`).
-
-  *Verification*: integration tests over a temp socket: an edit
-  round-trips with comments intact, an invalid edit and a stale one are
-  both refused without touching the file. On the VMs, pair a new client
-  using only `nioxctl peer add` on both ends, with no restart, and a
-  user outside the `niox` group is refused.
+- [x] **Control API: config edits** — `config` (the editable config, no private key, with a revision hashing the file) and `edit` (add/change/remove a peer, set/unset `[transport]`/`[km]`/`[audio]` fields, all or none) on the control socket; nioxd applies edits with `toml_edit` (`niox_config::edit`), validates, writes atomically, and reloads under the reload lock, refusing stale or invalid edits (`field`/`stale` on the error) with the file untouched; `nioxctl config`, `peer add|set|remove`, `set`, `unset`.
 
 - [ ] **Control API: hotkey capture** — a request that has nioxd report
   the next key combination pressed on any of its keyboards, as evdev

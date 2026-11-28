@@ -16,8 +16,13 @@
 //! config and applies it without a restart. An invalid config, including
 //! one without `[identity]`, is refused and the running one kept: only
 //! startup generates an identity.
+//!
+//! Front ends change the config by sending edits on the control socket
+//! (`nioxctl peer add`, `nioxctl set`): nioxd edits the file itself and
+//! reloads it ([`edit`]).
 
 mod audio;
+mod edit;
 mod km;
 
 use std::path::PathBuf;
@@ -79,7 +84,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     let publisher = Publisher::new(km::status(&loaded.config, None));
     let relay = Arc::new(audio::Relay::default());
     let daemon = Arc::new(Daemon {
-        config_path: args.config.clone(),
+        config: edit::ConfigFile::new(&args.config),
         reloading: Mutex::new(()),
         km: km::Km::start(loaded.config, &stop, &publisher, &relay)?,
         relay,
@@ -137,9 +142,9 @@ fn run(args: Args) -> anyhow::Result<()> {
 /// What signals and control requests act on.
 #[derive(Debug)]
 struct Daemon {
-    config_path: PathBuf,
-    /// Held for a whole reload, so a `SIGHUP` and a `nioxctl reload` at
-    /// once apply in the order they read the file.
+    config: edit::ConfigFile,
+    /// Held for a whole reload or edit, so a `SIGHUP`, a `nioxctl
+    /// reload`, and edits at once apply in the order they read the file.
     reloading: Mutex<()>,
     km: km::Km,
     relay: Arc<audio::Relay>,
@@ -154,7 +159,7 @@ impl Daemon {
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let config = match niox_config::read(&self.config_path) {
+        let config = match niox_config::read(self.config.path()) {
             Ok(config) => config,
             Err(e) => {
                 let e =
@@ -163,6 +168,37 @@ impl Daemon {
                 return Err(e);
             }
         };
+        self.apply(config)
+    }
+
+    /// Applies an edit from the control socket (see [`edit`]) and reloads
+    /// the result.
+    fn edit(
+        &self,
+        uid: Option<u32>,
+        revision: &str,
+        edits: &[ipc::Edit],
+    ) -> Result<ipc::Edited, ipc::Refusal> {
+        let _reloading = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let result = self.config.edit(revision, edits, |config| {
+            info!(
+                uid,
+                edits = edits.len(),
+                "config edited over the control socket"
+            );
+            self.apply(config)
+        });
+        if let Err(refusal) = &result {
+            info!(uid, "config edit refused: {}", refusal.message);
+        }
+        result
+    }
+
+    /// Applies a config just read, with `reloading` held.
+    fn apply(&self, config: Config) -> anyhow::Result<Vec<String>> {
         let changes = self.km.reload(config)?;
         if changes.is_empty() {
             info!("config reloaded; nothing changed");
@@ -185,6 +221,19 @@ impl ipc::Handler for Control {
 
     fn reload(&self) -> Result<Vec<String>, String> {
         self.0.reload().map_err(|e| format!("{e:#}"))
+    }
+
+    fn config(&self) -> Result<ipc::ConfigView, ipc::Refusal> {
+        self.0.config.view()
+    }
+
+    fn edit(
+        &self,
+        uid: Option<u32>,
+        revision: &str,
+        edits: &[ipc::Edit],
+    ) -> Result<ipc::Edited, ipc::Refusal> {
+        self.0.edit(uid, revision, edits)
     }
 
     fn audio_channel(&self, channel: Option<ipc::AudioChannel>) {

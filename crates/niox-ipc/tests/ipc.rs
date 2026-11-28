@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use niox_ipc::audio::{MAX_PACKET, Packet};
 use niox_ipc::protocol::PROTOCOL_VERSION;
 use niox_ipc::{
-    AudioChannel, Client, ClientError, Event, Handler, Message, PeerStatus, Publisher, Request,
-    Role, Server, ServerError, Status, Target,
+    AudioChannel, AudioMode, Client, ClientError, ConfigView, Edit, Edited, Event, Handler,
+    Message, PeerStatus, Publisher, Refusal, Request, Role, Server, ServerError, Setting, Status,
+    Target,
 };
 
 /// Records focus requests; accepts the host and connected clients.
@@ -25,6 +26,8 @@ struct FakeKm {
     /// nioxd's end of the audio channel, as last handed over; and every
     /// handover, as whether it gave a channel.
     audio: Arc<Mutex<(Option<AudioChannel>, Vec<bool>)>>,
+    /// The "config file": its revision counts edits.
+    config: Arc<Mutex<ConfigView>>,
 }
 
 impl Handler for FakeKm {
@@ -52,6 +55,46 @@ impl Handler for FakeKm {
         Ok(vec!["peer \"laptop\" removed".into()])
     }
 
+    fn config(&self) -> Result<ConfigView, Refusal> {
+        Ok(self.config.lock().unwrap().clone())
+    }
+
+    /// Takes audio mode and latency settings; a latency under 10 is
+    /// invalid.
+    fn edit(&self, _uid: Option<u32>, revision: &str, edits: &[Edit]) -> Result<Edited, Refusal> {
+        let mut config = self.config.lock().unwrap();
+        if revision != config.revision {
+            return Err(Refusal {
+                message: "the config changed".into(),
+                field: None,
+                stale: true,
+            });
+        }
+        let mut new = config.clone();
+        for edit in edits {
+            match edit {
+                Edit::Set(Setting::AudioMode(Some(mode))) => new.audio.mode = *mode,
+                Edit::Set(Setting::AudioLatencyMs(Some(ms))) if *ms >= 10 => {
+                    new.audio.latency_ms = *ms;
+                }
+                Edit::Set(Setting::AudioLatencyMs(_)) => {
+                    return Err(Refusal {
+                        message: "audio.latency_ms: out of range".into(),
+                        field: Some("audio.latency_ms".into()),
+                        stale: false,
+                    });
+                }
+                other => return Err(format!("unsupported: {other:?}").into()),
+            }
+        }
+        new.revision = (new.revision.parse::<u32>().unwrap() + 1).to_string();
+        *config = new;
+        Ok(Edited {
+            revision: config.revision.clone(),
+            changes: vec!["audio changed".into()],
+        })
+    }
+
     fn audio_channel(&self, channel: Option<AudioChannel>) {
         let mut audio = self.audio.lock().unwrap();
         audio.1.push(channel.is_some());
@@ -70,6 +113,13 @@ impl FakeKm {
             publisher,
             requests: Arc::default(),
             audio: Arc::default(),
+            config: Arc::new(Mutex::new(ConfigView {
+                revision: "1".into(),
+                port: 4777,
+                hotkey: vec![125, 41],
+                audio: Default::default(),
+                peers: vec![],
+            })),
         }
     }
 
@@ -180,11 +230,13 @@ fn focus_goes_to_the_handler() {
     c.focus(Target::Host).unwrap();
 
     match c.focus(Target::Client("laptop".into())) {
-        Err(ClientError::Refused(m)) => assert_eq!(m, r#""laptop" isn't connected"#),
+        Err(ClientError::Refused { message: m, .. }) => {
+            assert_eq!(m, r#""laptop" isn't connected"#)
+        }
         other => panic!("{other:?}"),
     }
     match c.focus(Target::Client("nope".into())) {
-        Err(ClientError::Refused(m)) => assert_eq!(m, r#"no client named "nope""#),
+        Err(ClientError::Refused { message: m, .. }) => assert_eq!(m, r#"no client named "nope""#),
         other => panic!("{other:?}"),
     }
     assert_eq!(
@@ -260,7 +312,9 @@ fn bad_requests_get_an_error_and_the_connection_survives() {
         "[]",
     ] {
         match raw_request(&mut s, &mut r, bad) {
-            Message::Error { message } => assert!(message.starts_with("invalid request"), "{bad}"),
+            Message::Error { message, .. } => {
+                assert!(message.starts_with("invalid request"), "{bad}")
+            }
             other => panic!("{bad}: {other:?}"),
         }
     }
@@ -379,6 +433,40 @@ fn stopping_closes_connections_and_removes_the_socket() {
 }
 
 #[test]
+fn config_and_edits_go_to_the_handler() {
+    let f = Fixture::new();
+    let mut c = f.client();
+    let config = c.config().unwrap();
+    assert_eq!(config.revision, "1");
+    let edited = c
+        .edit(
+            &config.revision,
+            vec![Edit::Set(Setting::AudioMode(Some(AudioMode::FollowFocus)))],
+        )
+        .unwrap();
+    assert_eq!(edited.revision, "2");
+    assert_eq!(edited.changes, ["audio changed"]);
+    assert_eq!(c.config().unwrap().audio.mode, AudioMode::FollowFocus);
+
+    // A refusal keeps its field, and a stale edit says so.
+    match c.edit("2", vec![Edit::Set(Setting::AudioLatencyMs(Some(5)))]) {
+        Err(ClientError::Refused { field, stale, .. }) => {
+            assert_eq!(field.as_deref(), Some("audio.latency_ms"));
+            assert!(!stale);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    match c.edit("1", vec![Edit::Set(Setting::AudioLatencyMs(Some(50)))]) {
+        Err(ClientError::Refused { field, stale, .. }) => {
+            assert_eq!(field, None);
+            assert!(stale);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(c.config().unwrap().revision, "2");
+}
+
+#[test]
 fn reload_reports_changes_and_subscribers_see_the_new_status() {
     let f = Fixture::new();
     let (_, mut events) = f.client().subscribe().unwrap();
@@ -391,7 +479,9 @@ fn reload_reports_changes_and_subscribers_see_the_new_status() {
     // A failed reload is a refusal with the reason, and the connection
     // carries on.
     match c.reload() {
-        Err(ClientError::Refused(m)) => assert!(m.contains("invalid config"), "{m}"),
+        Err(ClientError::Refused { message: m, .. }) => {
+            assert!(m.contains("invalid config"), "{m}")
+        }
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert_eq!(c.status().unwrap().peers.len(), 2);
@@ -535,7 +625,9 @@ fn one_user_cannot_take_every_connection() {
     let mut line = String::new();
     r.read_line(&mut line).unwrap();
     match serde_json::from_str(&line).unwrap() {
-        Message::Error { message } => assert_eq!(message, "too many connections from this user"),
+        Message::Error { message, .. } => {
+            assert_eq!(message, "too many connections from this user")
+        }
         other => panic!("{other:?}"),
     }
 

@@ -187,8 +187,18 @@ user session.
   reloads, status) so there's no reason to reach for a binary format or
   protobuf here. Details are in `niox_ipc::protocol`:
   - Requests carry a `cmd` (`status`, `focus`, `subscribe`, `reload`,
-    `audio`), and each gets exactly one reply, in order (`status`, `ok`,
-    `reloaded` listing what changed, or `error` with a message).
+    `audio`, `config`, `edit`), and each gets exactly one reply, in
+    order (`status`, `ok`, `reloaded` listing what changed, `config`,
+    `edited`, or `error` with a message).
+  - `config` returns the config file's editable part (everything but
+    the private key) and its revision, a hash of the file. `edit`
+    carries a list of changes (add, change, or remove a peer; set or
+    unset a `[transport]`, `[km]`, or `[audio]` field), applied all or
+    none, and the revision they were made against. A stale revision, or
+    a result that fails validation, is refused with the file untouched;
+    the error names the field (`field`) or says it was stale (`stale`).
+    Otherwise the reply is `edited`, with the new revision and what the
+    reload changed (see "Control plane").
   - `audio` asks for the audio channel and is answered `ok`. Then, for as
     long as the connection is open, an `audio` event says whenever it
     gets the channel (the fd comes with that line) or loses it.
@@ -559,7 +569,10 @@ user session.
   revision it was made against and is refused if the file changed since.
   nioxd applies it to the file as written (`toml_edit`, so comments and
   hand formatting survive), validates the result, writes it atomically,
-  and reloads. The private key never leaves nioxd. Any member of the
+  and reloads, all under the same lock as a `SIGHUP` reload. A new peer
+  goes after the others, and a field whose table the file lacks gets the
+  table, ahead of the peers. `nioxctl peer add|set|remove`, `nioxctl
+  set`, and `nioxctl unset` are these edits from the command line. The private key never leaves nioxd. Any member of the
   `niox` group can send edits, and so add peers: treat membership as
   admin-equivalent for input.
 - **Hotkey capture happens in nioxd**, which reports the next key
@@ -592,7 +605,7 @@ niox/
   crates/
     nioxd/             # bin: privileged system service — config owner, KM capture/send/receive/uinput
     niox-session/      # bin: user-session process — audio, tray icon
-    nioxctl/           # bin: CLI over the nioxd socket (status, pubkey, focus, reload, watch)
+    nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits)
     niox-km/           # evdev/uinput capture + virtual input, hotkey/focus logic
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)

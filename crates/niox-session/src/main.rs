@@ -220,6 +220,19 @@ mod tests {
             Err("not in this test".into())
         }
 
+        fn config(&self) -> Result<niox_ipc::ConfigView, niox_ipc::Refusal> {
+            Err(String::from("not in this test").into())
+        }
+
+        fn edit(
+            &self,
+            _: Option<u32>,
+            _: &str,
+            _: &[niox_ipc::Edit],
+        ) -> Result<niox_ipc::Edited, niox_ipc::Refusal> {
+            Err(String::from("not in this test").into())
+        }
+
         fn audio_channel(&self, _: Option<AudioChannel>) {}
 
         fn active_uid(&self) -> Option<u32> {

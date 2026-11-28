@@ -150,7 +150,7 @@ pub fn status(config: &Config, live: Option<&Live<'_>>) -> Status {
 }
 
 /// The config's audio settings, as published for niox-session.
-fn audio_settings(audio: &niox_config::Audio) -> ipc::AudioSettings {
+pub(crate) fn audio_settings(audio: &niox_config::Audio) -> ipc::AudioSettings {
     ipc::AudioSettings {
         enabled: audio.enabled,
         mode: match audio.mode {
@@ -572,7 +572,7 @@ fn peers_with_role<'a>(
         .map(|(&id, _)| id)
 }
 
-fn ipc_role(role: Role) -> ipc::Role {
+pub(crate) fn ipc_role(role: Role) -> ipc::Role {
     match role {
         Role::Host => ipc::Role::Host,
         Role::Client => ipc::Role::Client,

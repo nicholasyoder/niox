@@ -54,11 +54,18 @@ Then, on each machine:
 
 1. `sudo usermod -aG niox $USER` (log in again) to use `nioxctl` without
    sudo, and `nioxctl pubkey` to get this machine's public key.
-2. Add the other machines as `[[peer]]` entries in `/etc/niox/niox.toml`
-   (see ARCHITECTURE.md's Config section): on the host, each client with
-   `role = "client"`; on a client, the host with `role = "host"`.
-3. `sudo systemctl reload nioxd` (or `nioxctl reload`), then
-   `nioxctl status`.
+2. Add the other machines as peers, each with its address and public
+   key: on the host, each client with
+   `nioxctl peer add laptop --address 192.168.1.21 --key <its key> --role client`;
+   on a client, the host with `--role host`. nioxd edits
+   `/etc/niox/niox.toml` and applies the change right away;
+   `nioxctl status` shows the peers connect.
+3. Other settings work the same way: `nioxctl config` lists them, and
+   e.g. `nioxctl set audio.mode follow-focus` or
+   `nioxctl set km.hotkey 125,41` changes one. Editing
+   `/etc/niox/niox.toml` by hand works too (see ARCHITECTURE.md's Config
+   section), followed by `sudo systemctl reload nioxd` (or
+   `nioxctl reload`).
 4. Fedora: `sudo firewall-cmd --permanent --add-service=niox && sudo firewall-cmd --reload`
    to open UDP 4777.
 

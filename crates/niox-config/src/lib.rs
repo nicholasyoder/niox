@@ -14,6 +14,7 @@
 //! `peer[1] ("desk").role: unknown role "server"; expected "host" or "client"`.
 
 mod address;
+pub mod edit;
 mod key;
 mod raw;
 mod write;
@@ -97,6 +98,13 @@ pub struct Km {
 pub struct Hotkey {
     pub key1: u16,
     pub key2: Option<u16>,
+}
+
+impl Hotkey {
+    /// The key codes, as in the config's `km.hotkey`.
+    pub fn codes(self) -> Vec<u16> {
+        std::iter::once(self.key1).chain(self.key2).collect()
+    }
 }
 
 /// Audio settings, applied by niox-session (which nioxd hands them to).
@@ -282,6 +290,13 @@ pub fn read(path: &Path) -> Result<Config, LoadError> {
         path: path.to_owned(),
         source,
     })
+}
+
+/// Atomically replaces the config at `path` with `text`, mode `0600`, as
+/// [`load`] does on first run (a symlink is followed). The caller has
+/// validated `text`; see [`edit`].
+pub fn write(path: &Path, text: &str) -> Result<(), LoadError> {
+    write::write_private(path, text)
 }
 
 /// Parses and validates config text without touching the filesystem. A

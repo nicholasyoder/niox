@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::audio::AudioChannel;
 use crate::fds::FdReader;
-use crate::protocol::{Event, Message, Request, Status, Target};
+use crate::protocol::{ConfigView, Edit, Edited, Event, Message, Request, Status, Target};
 use crate::{read_line, write_line};
 
 /// How long a request waits for its reply.
@@ -34,9 +34,15 @@ pub enum ClientError {
     Decode(#[source] serde_json::Error),
     #[error("unexpected reply from nioxd: {0}")]
     Unexpected(String),
-    /// nioxd refused the request; the message says why.
-    #[error("{0}")]
-    Refused(String),
+    /// nioxd refused the request; the message says why. `field` names
+    /// the config field it's about, if any, and `stale` is set when an
+    /// edit was refused because the file changed since its revision.
+    #[error("{message}")]
+    Refused {
+        message: String,
+        field: Option<String>,
+        stale: bool,
+    },
 }
 
 /// A connection to nioxd's control socket.
@@ -98,20 +104,47 @@ impl Client {
 
     /// Has nioxd re-read its config. Returns what changed, one line each.
     pub fn reload(&mut self) -> Result<Vec<String>, ClientError> {
+        match self.slow_request(&Request::Reload)? {
+            Message::Reloaded { changes } => Ok(changes),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The config file's editable part.
+    pub fn config(&mut self) -> Result<ConfigView, ClientError> {
+        match self.request(&Request::Config)? {
+            Message::Config(config) => Ok(config),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has nioxd apply `edits` to its config file, made against
+    /// `revision` (from [`Client::config`]), and reload it.
+    pub fn edit(&mut self, revision: &str, edits: Vec<Edit>) -> Result<Edited, ClientError> {
+        let request = Request::Edit {
+            revision: revision.to_owned(),
+            edits,
+        };
+        match self.slow_request(&request)? {
+            Message::Edited { revision, changes } => Ok(Edited { revision, changes }),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// [`Client::request`] for a request that reloads the config, which
+    /// can mean restarting the transport and regrabbing devices.
+    fn slow_request(&mut self, request: &Request) -> Result<Message, ClientError> {
         let socket = self.reader.get_ref().stream();
         socket
             .set_read_timeout(Some(RELOAD_TIMEOUT))
             .map_err(ClientError::Io)?;
-        let reply = self.request(&Request::Reload);
+        let reply = self.request(request);
         self.reader
             .get_ref()
             .stream()
             .set_read_timeout(Some(REPLY_TIMEOUT))
             .map_err(ClientError::Io)?;
-        match reply? {
-            Message::Reloaded { changes } => Ok(changes),
-            other => Err(unexpected(other)),
-        }
+        reply
     }
 
     /// Asks for the audio channel. Whenever this connection gets or loses
@@ -167,7 +200,15 @@ impl Client {
 
 fn unexpected(message: Message) -> ClientError {
     match message {
-        Message::Error { message } => ClientError::Refused(message),
+        Message::Error {
+            message,
+            field,
+            stale,
+        } => ClientError::Refused {
+            message,
+            field,
+            stale,
+        },
         other => ClientError::Unexpected(serde_json::to_string(&other).unwrap_or_default()),
     }
 }

@@ -5,6 +5,16 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
+## Unreleased
+
+- **Config edits over the control socket**: `nioxctl peer add|set|remove`,
+  `nioxctl set <field> <value>`, and `nioxctl unset <field>` change
+  nioxd's config without touching the file by hand, and apply at once
+  with no restart. nioxd edits the file itself, keeping its comments and
+  layout, and refuses an edit that fails validation (naming the field)
+  or was made against a version of the file that has since changed.
+  `nioxctl config` shows the editable settings and peers.
+
 ## 0.2.2 — 2026-11-28
 
 Fixes and hardening from a whole-project review. The wire protocol

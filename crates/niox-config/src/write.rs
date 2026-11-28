@@ -1,5 +1,6 @@
-//! Writing the config file. nioxd only ever writes it to add a generated
-//! identity on first run, at startup, so writes never race each other.
+//! Writing the config file: on first run, to add a generated identity, and
+//! for edits made through nioxd's control socket. nioxd serializes the
+//! latter with reloads, and the former happens before anything else runs.
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Write as _};

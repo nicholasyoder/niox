@@ -21,7 +21,7 @@ use tracing::{debug, error, warn};
 
 use crate::arbiter::{Arbiter, Waiter};
 use crate::audio::AudioChannel;
-use crate::protocol::{Message, Request, Target};
+use crate::protocol::{ConfigView, Edit, Edited, Message, Refusal, Request, Target};
 use crate::publisher::Publisher;
 use crate::{MAX_LINE, Outgoing, fds, line, read_line, write_line};
 
@@ -51,6 +51,15 @@ pub trait Handler: Send + Sync + 'static {
     /// Re-reads the config and applies it. Returns what changed, one line
     /// each, or why the config couldn't be used.
     fn reload(&self) -> Result<Vec<String>, String>;
+
+    /// The config file's editable part, or why it can't be read.
+    fn config(&self) -> Result<ConfigView, Refusal>;
+
+    /// Applies `edits` to the config file, if it's still at `revision`,
+    /// and reloads it. `uid` is the requester's, if known. Refused, leaving the file untouched, if the file
+    /// changed since (`stale`) or the result is invalid (naming the
+    /// `field` where there is one).
+    fn edit(&self, uid: Option<u32>, revision: &str, edits: &[Edit]) -> Result<Edited, Refusal>;
 
     /// Hands nioxd its end of a newly granted audio channel, whose other
     /// end is on its way to the connection that holds it now; or `None`
@@ -351,12 +360,7 @@ fn spawn_connection(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<
     conns.threads.retain(|t| !t.is_finished());
     if let Some(why) = refusal(uid, conns.open.values().map(|&(uid, _)| uid)) {
         drop(conns);
-        let _ = write_line(
-            &mut stream,
-            &Message::Error {
-                message: why.into(),
-            },
-        );
+        let _ = write_line(&mut stream, &Message::error(why));
         return Err(io::Error::other(format!(
             "{why}; turned one away (uid {uid:?})"
         )));
@@ -421,12 +425,8 @@ fn serve(shared: &Shared, id: u64, uid: Option<u32>, stream: UnixStream) {
             Err(e) => {
                 debug!(conn = id, "control connection: {e}");
                 if e.kind() == io::ErrorKind::InvalidData {
-                    let _ = tx.send(
-                        Message::Error {
-                            message: format!("line longer than {MAX_LINE} bytes"),
-                        }
-                        .into(),
-                    );
+                    let _ = tx
+                        .send(Message::error(format!("line longer than {MAX_LINE} bytes")).into());
                 }
                 break;
             }
@@ -435,18 +435,26 @@ fn serve(shared: &Shared, id: u64, uid: Option<u32>, stream: UnixStream) {
             continue;
         }
         let reply = match serde_json::from_slice::<Request>(&line) {
-            Err(e) => Message::Error {
-                message: format!("invalid request: {e}"),
-            },
+            Err(e) => Message::error(format!("invalid request: {e}")),
             Ok(Request::Status) => Message::Status(shared.publisher.status()),
             Ok(Request::Focus { target }) => match shared.handler.focus(&target) {
                 Ok(()) => Message::Ok,
-                Err(message) => Message::Error { message },
+                Err(message) => Message::error(message),
             },
             Ok(Request::Reload) => match shared.handler.reload() {
                 Ok(changes) => Message::Reloaded { changes },
-                Err(message) => Message::Error { message },
+                Err(message) => Message::error(message),
             },
+            Ok(Request::Config) => match shared.handler.config() {
+                Ok(config) => Message::Config(config),
+                Err(refusal) => refusal.into(),
+            },
+            Ok(Request::Edit { revision, edits }) => {
+                match shared.handler.edit(uid, &revision, &edits) {
+                    Ok(edited) => edited.into(),
+                    Err(refusal) => refusal.into(),
+                }
+            }
             Ok(Request::Subscribe) => {
                 let Ok(out) = stream.try_clone() else { break };
                 // The status snapshot is queued as the reply.

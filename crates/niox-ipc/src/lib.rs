@@ -32,7 +32,8 @@ mod server;
 pub use audio::AudioChannel;
 pub use client::{Client, ClientError, Subscription};
 pub use protocol::{
-    AudioMode, AudioSettings, Event, Message, PeerStatus, Request, Role, Status, Target,
+    AudioMode, AudioSettings, ConfigView, Edit, Edited, Event, Message, PeerChanges, PeerConfig,
+    PeerStatus, Refusal, Request, Role, Setting, Status, Target,
 };
 pub use publisher::Publisher;
 pub use server::{Handler, Server, ServerError, lookup_group};

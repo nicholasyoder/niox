@@ -17,7 +17,8 @@ ExecReload=/bin/kill -HUP $MAINPID
 RuntimeDirectory=niox
 RuntimeDirectoryMode=0755
 # /etc/niox, created if missing and left writable by ProtectSystem= below,
-# since nioxd writes niox.toml (with a fresh keypair) on first start.
+# since nioxd writes niox.toml: with a fresh keypair on first start, and
+# for edits sent on the control socket (`nioxctl peer add`, `nioxctl set`).
 ConfigurationDirectory=niox
 Restart=on-failure
 RestartSec=1

@@ -1,13 +1,19 @@
 //! nioxctl: control nioxd from the command line, over its local socket.
 //!
-//! Using the socket takes membership in the `niox` group (or root).
+//! Using the socket takes membership in the `niox` group (or root). The
+//! config commands (`peer`, `set`, `unset`) have nioxd edit its own
+//! config file and apply it, so they need no access to the file.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use niox_ipc::{Client, ClientError, Event, PeerStatus, Role, Status, Target};
+use anyhow::{Context as _, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use niox_ipc::{
+    AudioMode, Client, ClientError, ConfigView, Edit, Event, PeerChanges, PeerConfig, PeerStatus,
+    Role, Setting, Status, Target,
+};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Control nioxd")]
@@ -44,6 +50,82 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show the config's settings and peers (everything but the private
+    /// key), as nioxd's config file has them now.
+    Config {
+        /// Print it as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add, change, or remove a peer in nioxd's config, and apply it.
+    #[command(subcommand)]
+    Peer(PeerCommand),
+    /// Set a config field and apply it, e.g. `nioxctl set audio.mode
+    /// follow-focus` or `nioxctl set km.hotkey 125,41`.
+    Set {
+        /// transport.port, km.hotkey, audio.enabled, audio.mode, or
+        /// audio.latency_ms.
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(Setting::FIELDS))]
+        field: String,
+        /// The new value: a port, comma-separated evdev key codes, true or
+        /// false, always-mix or follow-focus, or milliseconds.
+        value: String,
+    },
+    /// Remove a config field, so its default applies, and apply that.
+    Unset {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(Setting::FIELDS))]
+        field: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PeerCommand {
+    /// Add a peer.
+    Add {
+        /// A name for the peer, unique in this config.
+        name: String,
+        /// Its IP address or hostname, with an optional port.
+        #[arg(long)]
+        address: String,
+        /// Its public key (`nioxctl pubkey` on that machine).
+        #[arg(long)]
+        key: String,
+        /// `client` if this machine drives its keyboard and mouse, `host`
+        /// if it drives this machine's.
+        #[arg(long)]
+        role: RoleArg,
+    },
+    /// Change some of a peer's fields.
+    Set {
+        /// The peer's current name.
+        name: String,
+        /// A new name.
+        #[arg(long = "name", value_name = "NAME")]
+        new_name: Option<String>,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        role: Option<RoleArg>,
+    },
+    /// Remove a peer.
+    Remove { name: String },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum RoleArg {
+    Host,
+    Client,
+}
+
+impl From<RoleArg> for Role {
+    fn from(role: RoleArg) -> Self {
+        match role {
+            RoleArg::Host => Role::Host,
+            RoleArg::Client => Role::Client,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -112,8 +194,143 @@ fn run(args: &Args) -> anyhow::Result<()> {
                 }
                 out.flush()?;
             }
-            anyhow::bail!("nioxd closed the connection (stopped?)");
+            bail!("nioxd closed the connection (stopped?)");
         }
+        Command::Config { json } => {
+            let config = client.config()?;
+            if *json {
+                serde_json::to_writer_pretty(&mut out, &config)?;
+                writeln!(out)?;
+            } else {
+                print_config(&mut out, &config)?;
+            }
+        }
+        Command::Peer(command) => {
+            let edit = match command {
+                PeerCommand::Add {
+                    name,
+                    address,
+                    key,
+                    role,
+                } => Edit::AddPeer {
+                    peer: PeerConfig {
+                        name: name.clone(),
+                        address: address.clone(),
+                        public_key: key.clone(),
+                        role: (*role).into(),
+                    },
+                },
+                PeerCommand::Set {
+                    name,
+                    new_name,
+                    address,
+                    key,
+                    role,
+                } => {
+                    let changes = PeerChanges {
+                        name: new_name.clone(),
+                        address: address.clone(),
+                        public_key: key.clone(),
+                        role: role.map(Role::from),
+                    };
+                    if changes == PeerChanges::default() {
+                        bail!("nothing to change; give --name, --address, --key, or --role");
+                    }
+                    Edit::SetPeer {
+                        name: name.clone(),
+                        changes,
+                    }
+                }
+                PeerCommand::Remove { name } => Edit::RemovePeer { name: name.clone() },
+            };
+            edit_config(&mut client, &mut out, edit)?;
+        }
+        Command::Set { field, value } => {
+            let setting = setting(field, Some(value))
+                .with_context(|| format!("{field}: invalid value {value:?}"))?;
+            edit_config(&mut client, &mut out, Edit::Set(setting))?;
+        }
+        Command::Unset { field } => {
+            edit_config(&mut client, &mut out, Edit::Set(setting(field, None)?))?;
+        }
+    }
+    Ok(())
+}
+
+/// Sends one edit, made against the config as it is now, and prints what
+/// applying it changed.
+fn edit_config(client: &mut Client, out: &mut impl Write, edit: Edit) -> anyhow::Result<()> {
+    let revision = client.config()?.revision;
+    let edited = client.edit(&revision, vec![edit])?;
+    if edited.changes.is_empty() {
+        writeln!(out, "config edited; nothing changed")?;
+    }
+    for change in edited.changes {
+        writeln!(out, "{change}")?;
+    }
+    Ok(())
+}
+
+/// The setting for `field` with `value` parsed, or removed if `None`.
+fn setting(field: &str, value: Option<&str>) -> anyhow::Result<Setting> {
+    fn parse<T: std::str::FromStr>(value: Option<&str>) -> anyhow::Result<Option<T>>
+    where
+        T::Err: std::error::Error + Send + Sync + 'static,
+    {
+        Ok(value.map(str::parse).transpose()?)
+    }
+    Ok(match field {
+        "transport.port" => Setting::Port(parse(value)?),
+        "km.hotkey" => Setting::Hotkey(
+            value
+                .map(|v| {
+                    v.split([',', ' ', '+'])
+                        .filter(|k| !k.is_empty())
+                        .map(str::parse)
+                        .collect::<Result<Vec<u16>, _>>()
+                        .context("expected evdev key codes, e.g. 125,41")
+                })
+                .transpose()?,
+        ),
+        "audio.enabled" => Setting::AudioEnabled(parse(value)?),
+        "audio.mode" => Setting::AudioMode(match value {
+            None => None,
+            Some("always-mix") => Some(AudioMode::AlwaysMix),
+            Some("follow-focus") => Some(AudioMode::FollowFocus),
+            Some(_) => bail!("expected always-mix or follow-focus"),
+        }),
+        "audio.latency_ms" => Setting::AudioLatencyMs(parse(value)?),
+        other => bail!("unknown field {other:?}"),
+    })
+}
+
+fn print_config(out: &mut impl Write, config: &ConfigView) -> io::Result<()> {
+    let hotkey: Vec<String> = config.hotkey.iter().map(u16::to_string).collect();
+    writeln!(out, "transport.port = {}", config.port)?;
+    writeln!(out, "km.hotkey = {}", hotkey.join(","))?;
+    writeln!(out, "audio.enabled = {}", config.audio.enabled)?;
+    writeln!(out, "audio.mode = {}", config.audio.mode.as_str())?;
+    writeln!(out, "audio.latency_ms = {}", config.audio.latency_ms)?;
+    if config.peers.is_empty() {
+        return writeln!(out, "peers: none configured");
+    }
+    writeln!(out, "peers:")?;
+    let width = config.peers.iter().map(|p| p.name.len()).max().unwrap_or(0);
+    let addr_width = config
+        .peers
+        .iter()
+        .map(|p| p.address.len())
+        .max()
+        .unwrap_or(0);
+    for p in &config.peers {
+        writeln!(
+            out,
+            "  {:width$}  {:6}  {:addr_width$}  {}",
+            p.name,
+            p.role.as_str(),
+            p.address,
+            p.public_key,
+        )?;
     }
     Ok(())
 }
