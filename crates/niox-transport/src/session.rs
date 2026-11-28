@@ -183,14 +183,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MAX_DATAGRAM, Timestamp, initiate, respond};
+    use crate::{MAX_DATAGRAM, PeerKey, Timestamp, initiate, respond};
     use niox_config::PrivateKey;
 
     fn pair() -> (Session, Session) {
         let a = PrivateKey::generate().unwrap();
         let b = PrivateKey::generate().unwrap();
-        let mut init = initiate(&a, &b.public_key(), 1, Timestamp::now()).unwrap();
-        let resp = respond(&b, &a.public_key(), init.datagram(), 2, None).unwrap();
+        let a_to_b = PeerKey::new(&a, b.public_key());
+        let b_from_a = PeerKey::new(&b, a.public_key());
+        let mut init = initiate(&a, &a_to_b, 1, Timestamp::now()).unwrap();
+        let resp = respond(&b, &b_from_a, init.datagram(), 2, None).unwrap();
         (init.complete(&resp.datagram).unwrap(), resp.session)
     }
 

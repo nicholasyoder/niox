@@ -83,24 +83,7 @@ came from is named in parentheses.
 
 - [x] **KM: one virtual device per device class** — `DeviceClass` (keyboard, relative pointer, each distinct absolute device up to 16) with capabilities unioned only within a class, a class byte on every KM message and per-class generations and acks, `niox virtual keyboard`/`pointer`/`absolute N` devices on host and client, and transport `PROTOCOL_VERSION` 2 (prologue v2) for the wire change. (KM-1.)
 
-- [ ] **Transport: init MAC and rate limit** — a handshake init names no
-  peer, so the driver trial-decrypts it against every peer, two DHs
-  each, before the AEAD check fails. About 120µs per peer on a desktop
-  (more on a Raspberry Pi): with three peers, ~2,800 garbage 64-byte
-  inits a second from any LAN host fill the driver thread, keepalives
-  stop, and every peer goes down. Add a MAC to the init, checked before
-  any DH, as WireGuard's `mac1` is: keyed per peer pair from the
-  static-static DH (`HASH("niox mac" || DH(s_local, s_peer))`, computed
-  when a peer is added), so only the two peers can make it and it names
-  the peer. The trial loop becomes N cheap MACs and at most one
-  `respond`. Also cap inits processed per second with a global token
-  bucket. The init grows by 16 bytes, so bump `PROTOCOL_VERSION` and
-  the prologue (to 3). While there, log a datagram whose protocol
-  version doesn't match at `warn` (rate-limited, once per source), not
-  `trace`, so a peer on an older niox shows why it's down. (TR-1.)
-  *Verification*: a flood of forged inits at line rate leaves every
-  peer up and KM responsive on the VMs, and a unit test shows a
-  wrong-MAC init costs no DH.
+- [x] **Transport: init MAC and rate limit** — inits end in a 16-byte MAC keyed per peer pair from the static-static DH (`PeerKey`), checked before any DH, so a forged init costs N keyed hashes and no DH, and a genuine one a single `respond`; inits answered capped at 20/s by a global token bucket; `PROTOCOL_VERSION` 3 (prologue v3); version-mismatched datagrams logged at `warn`, rate-limited per source. (TR-1.)
 
 - [ ] **Media keys on separate evdev nodes aren't captured** — NKMS's
   heuristic (`is_keyboard_or_mouse` in `niox-km/src/device/discover.rs`:

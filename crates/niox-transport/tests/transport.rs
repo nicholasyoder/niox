@@ -7,8 +7,8 @@
 use niox_config::{PrivateKey, PublicKey};
 use niox_transport::{
     DATA_HEADER_LEN, Datagram, Error, INIT_LEN, Initiation, MAX_BODY, MAX_DATAGRAM, MAX_PAYLOAD,
-    Payload, RESPONSE_LEN, Session, Subsystem, TAG_LEN, Timestamp, WINDOW_SIZE, classify, initiate,
-    respond,
+    Payload, PeerKey, RESPONSE_LEN, Session, Subsystem, TAG_LEN, Timestamp, WINDOW_SIZE, classify,
+    initiate, respond,
 };
 
 struct Peer {
@@ -25,6 +25,11 @@ impl Peer {
     fn public(&self) -> PublicKey {
         self.key.public_key()
     }
+
+    /// This side's key for `peer`.
+    fn to(&self, peer: &Self) -> PeerKey {
+        PeerKey::new(&self.key, peer.public())
+    }
 }
 
 const A_INDEX: u32 = 0x0A0A_0A0A;
@@ -32,8 +37,8 @@ const B_INDEX: u32 = 0x0B0B_0B0B;
 
 /// A initiates to B; returns (A's session, B's session).
 fn handshake(a: &Peer, b: &Peer) -> (Session, Session) {
-    let mut init = initiate(&a.key, &b.public(), A_INDEX, Timestamp::now()).unwrap();
-    let resp = respond(&b.key, &a.public(), init.datagram(), B_INDEX, None).unwrap();
+    let mut init = initiate(&a.key, &a.to(b), A_INDEX, Timestamp::now()).unwrap();
+    let resp = respond(&b.key, &b.to(a), init.datagram(), B_INDEX, None).unwrap();
     let a_session = init.complete(&resp.datagram).unwrap();
     (a_session, resp.session)
 }
@@ -233,8 +238,8 @@ fn reflected_data_is_rejected() {
 
     // With equal indices on both sides, the index check can't catch a
     // datagram bounced back to its sender; the per-direction keys must.
-    let mut init = initiate(&a.key, &b.public(), 7, Timestamp::now()).unwrap();
-    let resp = respond(&b.key, &a.public(), init.datagram(), 7, None).unwrap();
+    let mut init = initiate(&a.key, &a.to(&b), 7, Timestamp::now()).unwrap();
+    let resp = respond(&b.key, &b.to(&a), init.datagram(), 7, None).unwrap();
     let sa = init.complete(&resp.datagram).unwrap();
     let sb = resp.session;
 
@@ -257,7 +262,7 @@ fn misaddressed_data_is_rejected() {
             got: B_INDEX
         })
     ));
-    let mut init = initiate(&a.key, &b.public(), 1, Timestamp::now()).unwrap();
+    let mut init = initiate(&a.key, &a.to(&b), 1, Timestamp::now()).unwrap();
     assert!(matches!(
         open(&sb, init.datagram()),
         Err(Error::UnexpectedType { .. })
@@ -289,7 +294,7 @@ fn unknown_subsystem_is_rejected() {
 // --- handshake rejection ---
 
 fn init_from(a: &Peer, b: &Peer) -> Initiation {
-    initiate(&a.key, &b.public(), A_INDEX, Timestamp::now()).unwrap()
+    initiate(&a.key, &a.to(b), A_INDEX, Timestamp::now()).unwrap()
 }
 
 #[test]
@@ -299,7 +304,7 @@ fn handshake_datagram_sizes() {
     assert_eq!(init.datagram().len(), INIT_LEN);
     assert_eq!(classify(init.datagram()).unwrap(), Datagram::Init);
 
-    let resp = respond(&b.key, &a.public(), init.datagram(), B_INDEX, None).unwrap();
+    let resp = respond(&b.key, &b.to(&a), init.datagram(), B_INDEX, None).unwrap();
     assert_eq!(resp.datagram.len(), RESPONSE_LEN);
     assert_eq!(
         classify(&resp.datagram).unwrap(),
@@ -316,12 +321,18 @@ fn init_with_wrong_keys_is_rejected() {
 
     // B expecting C instead of A.
     assert!(matches!(
-        respond(&b.key, &c.public(), init.datagram(), B_INDEX, None),
-        Err(Error::Auth)
+        respond(&b.key, &b.to(&c), init.datagram(), B_INDEX, None),
+        Err(Error::Mac)
     ));
     // C receiving an init meant for B, even though C trusts A.
     assert!(matches!(
-        respond(&c.key, &a.public(), init.datagram(), B_INDEX, None),
+        respond(&c.key, &c.to(&a), init.datagram(), B_INDEX, None),
+        Err(Error::Mac)
+    ));
+    // A's own init reflected back to it: the pair's MAC key is the same
+    // both ways, but the handshake isn't.
+    assert!(matches!(
+        respond(&a.key, &a.to(&b), init.datagram(), B_INDEX, None),
         Err(Error::Auth)
     ));
 }
@@ -334,16 +345,16 @@ fn response_with_wrong_keys_is_rejected() {
     // C intercepts and answers A's init, claiming to be B. C knows A's
     // public key but not B's private key.
     let forged_init = init_from(&a, &c);
-    let forged = respond(&c.key, &a.public(), forged_init.datagram(), B_INDEX, None).unwrap();
+    let forged = respond(&c.key, &c.to(&a), forged_init.datagram(), B_INDEX, None).unwrap();
     assert!(matches!(init.complete(&forged.datagram), Err(Error::Auth)));
 
     // A response to a different init from A (different ephemeral key).
     let other = init_from(&a, &b);
-    let resp = respond(&b.key, &a.public(), other.datagram(), B_INDEX, None).unwrap();
+    let resp = respond(&b.key, &b.to(&a), other.datagram(), B_INDEX, None).unwrap();
     assert!(matches!(init.complete(&resp.datagram), Err(Error::Auth)));
 
     // None of that spoiled the pending handshake.
-    let resp = respond(&b.key, &a.public(), init.datagram(), B_INDEX, None).unwrap();
+    let resp = respond(&b.key, &b.to(&a), init.datagram(), B_INDEX, None).unwrap();
     let sa = init.complete(&resp.datagram).unwrap();
     let d = seal(&resp.session, Payload::Keepalive);
     assert_eq!(open(&sa, &d).unwrap(), None);
@@ -363,12 +374,12 @@ fn every_tampered_init_byte_is_rejected() {
         let mut t = d.to_vec();
         t[i] ^= 0x01;
         assert!(
-            respond(&b.key, &a.public(), &t, B_INDEX, None).is_err(),
+            respond(&b.key, &b.to(&a), &t, B_INDEX, None).is_err(),
             "init byte {i} accepted"
         );
     }
     for len in 0..d.len() {
-        assert!(respond(&b.key, &a.public(), &d[..len], B_INDEX, None).is_err());
+        assert!(respond(&b.key, &b.to(&a), &d[..len], B_INDEX, None).is_err());
     }
 }
 
@@ -376,7 +387,7 @@ fn every_tampered_init_byte_is_rejected() {
 fn every_tampered_response_byte_is_rejected() {
     let (a, b) = (Peer::new(), Peer::new());
     let mut init = init_from(&a, &b);
-    let resp = respond(&b.key, &a.public(), init.datagram(), B_INDEX, None).unwrap();
+    let resp = respond(&b.key, &b.to(&a), init.datagram(), B_INDEX, None).unwrap();
     let d = resp.datagram;
     for i in 0..d.len() {
         let mut t = d;
@@ -394,25 +405,25 @@ fn every_tampered_response_byte_is_rejected() {
 fn replayed_init_is_rejected() {
     let (a, b) = (Peer::new(), Peer::new());
     let first = init_from(&a, &b);
-    let accepted = respond(&b.key, &a.public(), first.datagram(), B_INDEX, None).unwrap();
+    let accepted = respond(&b.key, &b.to(&a), first.datagram(), B_INDEX, None).unwrap();
     let newest = Some(accepted.timestamp);
 
     // The same init again (a retransmit or an attacker's replay).
     assert!(matches!(
-        respond(&b.key, &a.public(), first.datagram(), B_INDEX, newest),
+        respond(&b.key, &b.to(&a), first.datagram(), B_INDEX, newest),
         Err(Error::ReplayedInit { .. })
     ));
 
     // An older init that was never answered.
-    let old = initiate(&a.key, &b.public(), A_INDEX, Timestamp::from_nanos(1)).unwrap();
+    let old = initiate(&a.key, &a.to(&b), A_INDEX, Timestamp::from_nanos(1)).unwrap();
     assert!(matches!(
-        respond(&b.key, &a.public(), old.datagram(), B_INDEX, newest),
+        respond(&b.key, &b.to(&a), old.datagram(), B_INDEX, newest),
         Err(Error::ReplayedInit { newest: _, got: 1 })
     ));
 
     // A newer one is fine.
     let later = init_from(&a, &b);
-    let resp = respond(&b.key, &a.public(), later.datagram(), B_INDEX, newest).unwrap();
+    let resp = respond(&b.key, &b.to(&a), later.datagram(), B_INDEX, newest).unwrap();
     assert!(resp.timestamp > accepted.timestamp);
 }
 
@@ -420,10 +431,10 @@ fn replayed_init_is_rejected() {
 fn handshake_datagram_in_the_wrong_place_is_rejected() {
     let (a, b) = (Peer::new(), Peer::new());
     let mut init = init_from(&a, &b);
-    let resp = respond(&b.key, &a.public(), init.datagram(), B_INDEX, None).unwrap();
+    let resp = respond(&b.key, &b.to(&a), init.datagram(), B_INDEX, None).unwrap();
 
     assert!(matches!(
-        respond(&b.key, &a.public(), &resp.datagram, B_INDEX, None),
+        respond(&b.key, &b.to(&a), &resp.datagram, B_INDEX, None),
         Err(Error::UnexpectedType { .. })
     ));
     let own = init.datagram().to_vec();
@@ -436,9 +447,9 @@ fn handshake_datagram_in_the_wrong_place_is_rejected() {
 #[test]
 fn response_for_another_handshake_is_misaddressed() {
     let (a, b) = (Peer::new(), Peer::new());
-    let mut init = initiate(&a.key, &b.public(), 1, Timestamp::now()).unwrap();
-    let other = initiate(&a.key, &b.public(), 2, Timestamp::now()).unwrap();
-    let resp = respond(&b.key, &a.public(), other.datagram(), B_INDEX, None).unwrap();
+    let mut init = initiate(&a.key, &a.to(&b), 1, Timestamp::now()).unwrap();
+    let other = initiate(&a.key, &a.to(&b), 2, Timestamp::now()).unwrap();
+    let resp = respond(&b.key, &b.to(&a), other.datagram(), B_INDEX, None).unwrap();
     assert!(matches!(
         init.complete(&resp.datagram),
         Err(Error::WrongIndex {

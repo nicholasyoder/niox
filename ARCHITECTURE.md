@@ -231,10 +231,18 @@ user session.
   version/type prefix. The version (also in the handshake's prologue)
   covers the subsystems' bodies too, so it's bumped when KM's or audio's
   messages change incompatibly, and mismatched peers never get a
-  session. A two-message KK handshake exchanges each side's
+  session (the receiver warns, rate-limited, once per source). A
+  two-message KK handshake exchanges each side's
   session index; the init also carries a timestamp, and a responder only
   accepts an init newer than the last one it accepted from that peer, so
-  a captured init can't be replayed. Data datagrams carry the receiver's
+  a captured init can't be replayed. The init names no peer, so it ends
+  in a MAC keyed per peer pair from the static-static DH
+  (`BLAKE2s("niox mac" || DH(s_local, s_peer))`, computed when the peer
+  is added), as WireGuard's `mac1`: only the two peers can make it, it
+  names the sender, and checking it needs no DH, so forged inits cost a
+  few keyed hashes instead of two DHs per peer. Inits that pass are
+  answered at most 20 a second (burst 20) across all peers, which bounds
+  what replayed genuine inits can cost. Data datagrams carry the receiver's
   index and an explicit counter (the AEAD nonce), so each decrypts on its
   own whatever was lost or reordered, and a 1984-counter sliding window
   drops duplicates. As in WireGuard, the cleartext header isn't AEAD

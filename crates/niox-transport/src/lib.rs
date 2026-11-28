@@ -18,7 +18,9 @@
 //!
 //! 1. The initiator calls [`initiate`] and sends [`Initiation::datagram`].
 //!    Its encrypted payload carries the initiator's session index and a
-//!    [`Timestamp`].
+//!    [`Timestamp`]. It ends in a MAC only the two peers can make (see
+//!    [`PeerKey`]), so a receiver finds which peer it's from, or that it's
+//!    forged, without a DH.
 //! 2. The responder calls [`respond`], which yields its [`Session`] and a
 //!    response datagram carrying the responder's session index. It rejects
 //!    an init whose timestamp isn't newer than the last one it accepted
@@ -46,13 +48,14 @@
 //! zero. No datagram exceeds [`MAX_DATAGRAM`] bytes (the IPv6 minimum MTU,
 //! so nothing is ever fragmented).
 //!
-//! | type         | layout after the prefix                                           | size |
-//! |--------------|-------------------------------------------------------------------|------|
-//! | 1 init       | ephemeral (32), sealed { sender index (4), timestamp (8) }        | 64   |
-//! | 2 response   | receiver index (4), ephemeral (32), sealed { sender index (4) }   | 60   |
-//! | 3 data       | receiver index (4), counter (8), sealed { subsystem (1), body }   | ≥ 32 |
+//! | type         | layout after the prefix                                              | size |
+//! |--------------|----------------------------------------------------------------------|------|
+//! | 1 init       | ephemeral (32), sealed { sender index (4), timestamp (8) }, MAC (16) | 80   |
+//! | 2 response   | receiver index (4), ephemeral (32), sealed { sender index (4) }      | 60   |
+//! | 3 data       | receiver index (4), counter (8), sealed { subsystem (1), body }      | ≥ 32 |
 //!
-//! "sealed" includes the 16-byte Poly1305 tag. The cleartext header fields
+//! "sealed" includes the 16-byte Poly1305 tag. The init's MAC is a keyed
+//! BLAKE2s over everything before it. The cleartext header fields
 //! aren't passed to the AEAD as associated data (snow's stateless transport
 //! doesn't support it), but, as in WireGuard, none of them can be altered
 //! undetected: the counter is the nonce, a changed index selects a session
@@ -69,10 +72,10 @@ mod session;
 pub use endpoint::{
     Endpoint, EndpointConfig, Event, Handle, PeerError, PeerId, PeerSpec, SendError, Timers,
 };
-pub use handshake::{Initiation, Responded, Timestamp, initiate, respond};
+pub use handshake::{Initiation, PeerKey, Responded, Timestamp, initiate, respond};
 pub use packet::{
-    DATA_HEADER_LEN, Datagram, INIT_LEN, MAX_BODY, MAX_DATAGRAM, MAX_PAYLOAD, PROTOCOL_VERSION,
-    RESPONSE_LEN, TAG_LEN, classify,
+    DATA_HEADER_LEN, Datagram, INIT_LEN, MAC_LEN, MAX_BODY, MAX_DATAGRAM, MAX_PAYLOAD,
+    PROTOCOL_VERSION, RESPONSE_LEN, TAG_LEN, classify,
 };
 pub use replay::{REJECT_AFTER_COUNTER, WINDOW_SIZE};
 pub use session::{Payload, Session, Subsystem};
@@ -99,6 +102,10 @@ pub enum Error {
     /// Addressed to a different session or pending handshake.
     #[error("addressed to session index {got:#010x}, not {expected:#010x}")]
     WrongIndex { expected: u32, got: u32 },
+    /// A handshake init without the MAC of the peer pair it was checked
+    /// against: forged, or from some other peer. Found without any DH.
+    #[error("handshake init MAC mismatch")]
+    Mac,
     /// The AEAD tag didn't verify: tampered, forged, from a different
     /// session, or encrypted with keys other than the configured ones.
     #[error("authentication failed")]

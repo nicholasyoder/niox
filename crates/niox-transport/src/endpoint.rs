@@ -42,9 +42,12 @@
 //! instead (so a peer whose DHCP lease changed keeps working), and while
 //! down, inits go to both. Datagrams are matched to sessions by receiver
 //! index and authenticated by their AEAD tag. Handshake inits, which carry
-//! no index, are tried first against the peer whose address they came from
-//! and then against every other peer's key. Anything that doesn't
-//! authenticate is dropped without a reply.
+//! no index, are matched to a peer by their MAC (a keyed hash per peer, no
+//! DH), and only one that matches is decrypted, at most 20 a second across
+//! all peers. Anything that doesn't authenticate is dropped without a
+//! reply. A datagram of another protocol version is too, with a warning
+//! (at most once an hour per source), so a peer on another niox version
+//! shows why it's down.
 //!
 //! # Changing peers
 //!

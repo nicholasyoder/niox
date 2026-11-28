@@ -105,6 +105,14 @@ impl PrivateKey {
         PublicKey(x25519_dalek::PublicKey::from(&self.0).to_bytes())
     }
 
+    /// The X25519 shared secret with `peer`. The caller should hash it
+    /// into whatever key it needs and zero this copy.
+    pub fn diffie_hellman(&self, peer: &PublicKey) -> [u8; KEY_LEN] {
+        self.0
+            .diffie_hellman(&x25519_dalek::PublicKey::from(peer.0))
+            .to_bytes()
+    }
+
     /// The raw key bytes, as the Noise implementation wants them.
     pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
         self.0.as_bytes()
@@ -148,6 +156,18 @@ mod tests {
         let reparsed: PrivateKey = key.to_base64().parse().unwrap();
         assert_eq!(reparsed.as_bytes(), key.as_bytes());
         assert_eq!(reparsed.public_key(), key.public_key());
+    }
+
+    #[test]
+    fn diffie_hellman_agrees_on_both_sides() {
+        let (a, b, c) = (
+            PrivateKey::generate().unwrap(),
+            PrivateKey::generate().unwrap(),
+            PrivateKey::generate().unwrap(),
+        );
+        let ab = a.diffie_hellman(&b.public_key());
+        assert_eq!(ab, b.diffie_hellman(&a.public_key()));
+        assert_ne!(ab, a.diffie_hellman(&c.public_key()));
     }
 
     #[test]

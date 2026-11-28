@@ -1,6 +1,7 @@
 //! The driver thread: receives every datagram, runs each peer's handshake
 //! and liveness state machine, and calls the handler.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -16,8 +17,8 @@ use super::{
 };
 use crate::packet::{INIT_LEN, RESPONSE_LEN};
 use crate::{
-    Datagram, Error, Initiation, MAX_DATAGRAM, MAX_PAYLOAD, Payload, Responded, Session, Timestamp,
-    classify, initiate, respond,
+    Datagram, Error, Initiation, MAX_DATAGRAM, MAX_PAYLOAD, PROTOCOL_VERSION, Payload, PeerKey,
+    Responded, Session, Timestamp, classify, initiate, respond,
 };
 
 /// Upper bound on one blocking receive, so a lost shutdown wakeup only
@@ -27,6 +28,22 @@ const MAX_WAIT: Duration = Duration::from_secs(1);
 /// How many of a peer's inits the tie-break winner ignores before
 /// answering one anyway.
 const MAX_INITS_IGNORED: u32 = 3;
+
+/// Handshake inits answered (each costing four DHs) per second, across
+/// all peers, and the burst allowed above that. Peers send an init at
+/// most every [`Timers::retry_initial`] while down, so this is far more
+/// than any LAN's worth of peers needs, and it bounds what replaying
+/// captured inits (whose MACs are genuine) can cost.
+const INIT_RATE: f64 = 20.0;
+const INIT_BURST: f64 = 20.0;
+
+/// A source sending another protocol version is warned about at most this
+/// often...
+const VERSION_WARN_EVERY: Duration = Duration::from_secs(3600);
+/// ...with at most one such warning (from any source) per this long...
+const VERSION_WARN_GAP: Duration = Duration::from_secs(1);
+/// ...and this many sources remembered.
+const VERSION_WARN_SOURCES: usize = 64;
 
 /// A change to the peers, carried out on the driver thread.
 pub(super) enum Command {
@@ -56,11 +73,14 @@ pub(super) struct Driver<F> {
     peers: Vec<Option<PeerState>>,
     commands: Receiver<Command>,
     handler: F,
+    init_tokens: TokenBucket,
+    version_warnings: VersionWarnings,
 }
 
 struct PeerState {
     name: Arc<str>,
-    public_key: PublicKey,
+    /// The peer's public key and init MAC key.
+    key: PeerKey,
     /// What senders see of this peer.
     shared: Arc<SharedPeer>,
     /// The established session, if the peer is up.
@@ -85,10 +105,16 @@ struct PeerState {
 }
 
 impl PeerState {
-    fn new(spec: &PeerSpec, shared: Arc<SharedPeer>, timers: Timers, now: Instant) -> Self {
+    fn new(
+        local: &PrivateKey,
+        spec: &PeerSpec,
+        shared: Arc<SharedPeer>,
+        timers: Timers,
+        now: Instant,
+    ) -> Self {
         Self {
             name: spec.name.as_str().into(),
-            public_key: spec.public_key,
+            key: PeerKey::new(local, spec.public_key),
             shared,
             current: None,
             unconfirmed: None,
@@ -129,7 +155,15 @@ where
             .peers
             .into_iter()
             .zip(shared)
-            .map(|(spec, shared)| Some(PeerState::new(&spec, shared, config.timers, now)))
+            .map(|(spec, shared)| {
+                Some(PeerState::new(
+                    &config.private_key,
+                    &spec,
+                    shared,
+                    config.timers,
+                    now,
+                ))
+            })
             .collect();
         Self {
             handle,
@@ -139,6 +173,8 @@ where
             peers,
             commands,
             handler,
+            init_tokens: TokenBucket::new(now),
+            version_warnings: VersionWarnings::default(),
         }
     }
 
@@ -167,7 +203,9 @@ where
                     peer,
                     reply,
                 } => {
-                    let result = if self.live().any(|(_, s)| s.public_key == spec.public_key)
+                    let result = if self
+                        .live()
+                        .any(|(_, s)| *s.key.public_key() == spec.public_key)
                         || spec.public_key == self.public_key
                     {
                         Err(PeerError::DuplicateKey)
@@ -230,7 +268,13 @@ where
         if self.peers.len() <= index {
             self.peers.resize_with(index + 1, || None);
         }
-        self.peers[index] = Some(PeerState::new(spec, peer, self.timers, Instant::now()));
+        self.peers[index] = Some(PeerState::new(
+            &self.key,
+            spec,
+            peer,
+            self.timers,
+            Instant::now(),
+        ));
         info!(peer = spec.name, address = %spec.address, "peer added");
     }
 
@@ -356,6 +400,17 @@ where
             Ok(Datagram::Data { receiver_index, .. }) => {
                 self.on_data(datagram, receiver_index, src, now, plaintext);
             }
+            Err(Error::Version(version)) => {
+                if self.version_warnings.should_warn(src, now) {
+                    warn!(
+                        %src,
+                        "dropped a datagram of transport protocol version {version}; this nioxd \
+                         speaks {PROTOCOL_VERSION} (is the peer running another niox version?)"
+                    );
+                } else {
+                    trace!(%src, "dropped datagram of protocol version {version}");
+                }
+            }
             Err(e) => trace!(%src, "dropped datagram: {e}"),
         }
     }
@@ -375,34 +430,27 @@ where
             return;
         }
 
-        // Try the peer this address belongs to first, then everyone else.
-        let mut order: Vec<usize> = self.live().map(|(i, _)| i).collect();
-        order.sort_by_key(|&i| !self.is_peer_address(i, src));
-
-        for index in order {
-            let local_index = self.new_index();
-            let Some(state) = self.state(index) else {
-                continue;
-            };
-            match respond(
-                &self.key,
-                &state.public_key,
-                init,
-                local_index,
-                state.newest_init,
-            ) {
-                Ok(responded) => {
-                    self.on_init_accepted(index, init, responded, src, now);
-                    return;
-                }
-                Err(Error::Auth) => {}
-                Err(e) => {
-                    debug!(peer = %state.name, %src, "dropped handshake init: {e}");
-                    return;
-                }
-            }
+        // The MAC names the peer, without any DH. Only then is the init
+        // worth decrypting, and only within the rate limit.
+        let Some(index) = self
+            .live()
+            .find_map(|(i, s)| s.key.init_mac_matches(init).then_some(i))
+        else {
+            trace!(%src, "dropped handshake init from no configured peer");
+            return;
+        };
+        if !self.init_tokens.take(now) {
+            trace!(%src, "dropped handshake init over the rate limit");
+            return;
         }
-        trace!(%src, "dropped handshake init from no configured peer");
+        let local_index = self.new_index();
+        let Some(state) = self.state(index) else {
+            return;
+        };
+        match respond(&self.key, &state.key, init, local_index, state.newest_init) {
+            Ok(responded) => self.on_init_accepted(index, init, responded, src, now),
+            Err(e) => debug!(peer = %state.name, %src, "dropped handshake init: {e}"),
+        }
     }
 
     fn on_init_accepted(
@@ -419,7 +467,7 @@ where
         let Some(state) = self.state_mut(index) else {
             return;
         };
-        let we_initiate = public_key.as_bytes() < state.public_key.as_bytes();
+        let we_initiate = public_key.as_bytes() < state.key.public_key().as_bytes();
 
         // Both sides initiating at once: the lower public key's init wins.
         // Nudge the peer with ours right away instead of waiting out the
@@ -629,7 +677,7 @@ where
             let Some(state) = self.state_mut(index) else {
                 return;
             };
-            match initiate(&key, &state.public_key, local_index, Timestamp::now()) {
+            match initiate(&key, &state.key, local_index, Timestamp::now()) {
                 Ok(initiation) => {
                     state.pending = Some(Pending {
                         initiation,
@@ -662,11 +710,6 @@ where
         state.retry_delay = (state.retry_delay * 2).min(retry_max);
     }
 
-    fn is_peer_address(&self, index: usize, addr: SocketAddr) -> bool {
-        self.state(index)
-            .is_some_and(|s| s.seen_at == Some(addr) || *lock(&s.shared.configured) == Some(addr))
-    }
-
     /// A random session index not used by any current, unconfirmed, or
     /// pending session.
     fn new_index(&self) -> u32 {
@@ -687,6 +730,72 @@ where
                 return index;
             }
         }
+    }
+}
+
+/// A token bucket for answering handshake inits: [`INIT_RATE`] a second,
+/// bursting to [`INIT_BURST`].
+struct TokenBucket {
+    tokens: f64,
+    updated: Instant,
+}
+
+impl TokenBucket {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: INIT_BURST,
+            updated: now,
+        }
+    }
+
+    /// Takes a token if there is one.
+    fn take(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.updated).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * INIT_RATE).min(INIT_BURST);
+        self.updated = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Which sources were last warned about sending another protocol version,
+/// and when, so a peer on an older niox is logged without a flood of
+/// (possibly spoofed) datagrams flooding the log.
+#[derive(Default)]
+struct VersionWarnings {
+    by_source: HashMap<SocketAddr, Instant>,
+    last: Option<Instant>,
+}
+
+impl VersionWarnings {
+    fn should_warn(&mut self, src: SocketAddr, now: Instant) -> bool {
+        let recent = |at: &Instant| now.saturating_duration_since(*at) < VERSION_WARN_EVERY;
+        if self.by_source.get(&src).is_some_and(recent)
+            || self
+                .last
+                .is_some_and(|at| now.saturating_duration_since(at) < VERSION_WARN_GAP)
+        {
+            return false;
+        }
+        if self.by_source.len() >= VERSION_WARN_SOURCES {
+            self.by_source.retain(|_, at| recent(at));
+            if self.by_source.len() >= VERSION_WARN_SOURCES
+                && let Some(oldest) = self
+                    .by_source
+                    .iter()
+                    .min_by_key(|(_, at)| **at)
+                    .map(|(src, _)| *src)
+            {
+                self.by_source.remove(&oldest);
+            }
+        }
+        self.by_source.insert(src, now);
+        self.last = Some(now);
+        true
     }
 }
 
@@ -726,6 +835,44 @@ fn random_u32() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn init_rate_limit() {
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(start);
+        let burst = (0..100).filter(|_| bucket.take(start)).count();
+        assert_eq!(burst as f64, INIT_BURST);
+        // Refills at INIT_RATE, never past the burst.
+        let later = start + Duration::from_millis(500);
+        let refilled = (0..100).filter(|_| bucket.take(later)).count();
+        assert_eq!(refilled as f64, INIT_RATE / 2.0);
+        let much_later = later + Duration::from_secs(3600);
+        let capped = (0..100).filter(|_| bucket.take(much_later)).count();
+        assert_eq!(capped as f64, INIT_BURST);
+    }
+
+    #[test]
+    fn version_warnings_are_rate_limited() {
+        let src = |port| SocketAddr::from(([192, 0, 2, 1], port));
+        let start = Instant::now();
+        let mut warnings = VersionWarnings::default();
+        assert!(warnings.should_warn(src(1), start));
+        // Not again for the same source, nor for another within the gap.
+        assert!(!warnings.should_warn(src(1), start + VERSION_WARN_GAP));
+        assert!(!warnings.should_warn(src(2), start));
+        assert!(warnings.should_warn(src(2), start + VERSION_WARN_GAP));
+        // The first source again once its interval is up.
+        assert!(warnings.should_warn(src(1), start + VERSION_WARN_EVERY));
+
+        // Many sources: the table stays bounded, and each new one is still
+        // warned about (one per gap).
+        let mut at = start + VERSION_WARN_EVERY;
+        for port in 100..300 {
+            at += VERSION_WARN_GAP;
+            assert!(warnings.should_warn(src(port), at));
+            assert!(warnings.by_source.len() <= VERSION_WARN_SOURCES);
+        }
+    }
 
     #[test]
     fn timeouts_round_down_to_powers_of_two() {

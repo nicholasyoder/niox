@@ -732,6 +732,7 @@ name = "niox-transport"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "blake2",
  "clap",
  "getrandom 0.4.3",
  "niox-config",

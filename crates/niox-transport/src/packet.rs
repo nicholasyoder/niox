@@ -9,8 +9,8 @@ use crate::Error;
 /// subsystems' bodies (KM's messages, audio's packets), so it's bumped
 /// whenever any of them changes incompatibly: an older nioxd then never
 /// gets a session with a newer one, instead of misreading it. 2: KM
-/// messages name a device class.
-pub const PROTOCOL_VERSION: u8 = 2;
+/// messages name a device class. 3: handshake inits carry a MAC.
+pub const PROTOCOL_VERSION: u8 = 3;
 
 /// The largest datagram niox sends or accepts: the IPv6 minimum MTU, so
 /// datagrams are never fragmented.
@@ -18,6 +18,9 @@ pub const MAX_DATAGRAM: usize = 1280;
 
 /// Poly1305 authentication tag.
 pub const TAG_LEN: usize = 16;
+
+/// The MAC ending every handshake init (see [`crate::PeerKey`]).
+pub const MAC_LEN: usize = 16;
 
 pub(crate) const PREFIX_LEN: usize = 4;
 pub(crate) const INDEX_LEN: usize = 4;
@@ -34,7 +37,7 @@ pub(crate) const INIT_PAYLOAD_LEN: usize = INDEX_LEN + TIMESTAMP_LEN;
 pub(crate) const RESPONSE_PAYLOAD_LEN: usize = INDEX_LEN;
 
 /// A handshake init datagram's exact size.
-pub const INIT_LEN: usize = PREFIX_LEN + KEY_LEN + INIT_PAYLOAD_LEN + TAG_LEN;
+pub const INIT_LEN: usize = PREFIX_LEN + KEY_LEN + INIT_PAYLOAD_LEN + TAG_LEN + MAC_LEN;
 /// A handshake response datagram's exact size.
 pub const RESPONSE_LEN: usize = PREFIX_LEN + INDEX_LEN + KEY_LEN + RESPONSE_PAYLOAD_LEN + TAG_LEN;
 /// Prefix, receiver index, and counter in front of a data datagram's
@@ -50,8 +53,9 @@ pub const MAX_BODY: usize = MAX_PAYLOAD - 1;
 /// handshake or session that can verify it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Datagram {
-    /// Handshake init, for [`crate::respond`]. Which peer sent it is only
-    /// known once one peer's key decrypts it.
+    /// Handshake init, for [`crate::respond`]. It names no peer: the one
+    /// whose [`crate::PeerKey::init_mac_matches`] accepts it sent it (if
+    /// anyone did).
     Init,
     /// Handshake response, for the pending [`crate::Initiation`] whose
     /// local index is `receiver_index`.
@@ -123,7 +127,7 @@ mod tests {
 
     #[test]
     fn sizes_match_the_documented_layout() {
-        assert_eq!(INIT_LEN, 64);
+        assert_eq!(INIT_LEN, 80);
         assert_eq!(RESPONSE_LEN, 60);
         assert_eq!(DATA_HEADER_LEN, 16);
         assert_eq!(MAX_PAYLOAD, 1248);

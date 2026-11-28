@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use niox_config::{PeerAddress, PrivateKey, PublicKey};
 use niox_transport::{
-    Endpoint, EndpointConfig, Event, PROTOCOL_VERSION, PeerError, PeerId, PeerSpec, SendError,
-    Subsystem, Timers, Timestamp, initiate,
+    Endpoint, EndpointConfig, Event, PROTOCOL_VERSION, PeerError, PeerId, PeerKey, PeerSpec,
+    SendError, Subsystem, Timers, Timestamp, initiate,
 };
 
 const TIMERS: Timers = Timers {
@@ -65,6 +65,11 @@ impl Node {
 
     fn public(&self) -> PublicKey {
         self.key.public_key()
+    }
+
+    /// This node's key for `peer`.
+    fn to(&self, peer: &Self) -> PeerKey {
+        PeerKey::new(&self.key, peer.public())
     }
 
     fn addr(&self) -> SocketAddr {
@@ -466,7 +471,7 @@ fn strangers_get_no_reply() {
     probe
         .set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
-    let init = initiate(&stranger.key, &a.public(), 1, Timestamp::now()).unwrap();
+    let init = initiate(&stranger.key, &stranger.to(&a), 1, Timestamp::now()).unwrap();
     let mut data = vec![PROTOCOL_VERSION, 3, 0, 0];
     data.extend_from_slice(&[0xEE; 40]);
     for d in [
@@ -482,6 +487,43 @@ fn strangers_get_no_reply() {
 
     expect_quiet(&ra, Duration::from_millis(100));
     round_trip(&ea, pb, &rb, pa, b"unaffected");
+}
+
+#[test]
+fn a_flood_of_forged_inits_leaves_peers_up() {
+    // A has several peers, so before inits carried a MAC each forged one
+    // cost A a pair of DHs per peer: this many would have kept its driver
+    // busy for well past `dead_after`.
+    let (a, b, c, d) = (Node::new(), Node::new(), Node::new(), Node::new());
+    let (ea, ra) = a.start(vec![b.spec("b"), c.spec("c"), d.spec("d")]);
+    let (eb, rb) = b.start(vec![a.spec("a")]);
+    let (pb, pa) = (ea.peer_id("b").unwrap(), eb.peer_id("a").unwrap());
+    expect(&ra, &Ev::Up(pb));
+    expect(&rb, &Ev::Up(pa));
+
+    // Forged inits from a peer's own address (as a spoofer would send
+    // them), each different, and a valid one from C's key that A must
+    // still answer within the rate limit.
+    let probe = c.socket();
+    let mut forged = initiate(&c.key, &c.to(&a), 1, Timestamp::now())
+        .unwrap()
+        .datagram()
+        .to_vec();
+    for i in 0u32..20_000 {
+        forged[4..8].copy_from_slice(&i.to_be_bytes());
+        let _ = probe.send_to(&forged, a.addr());
+        // In bursts small enough not to overflow A's receive buffer,
+        // which would drop B's datagrams however fast A is.
+        if i % 100 == 99 {
+            round_trip(&eb, pa, &ra, pb, b"still here");
+        }
+    }
+    let (ec, rc) = c.start(vec![a.spec("a")]);
+    let (pc, pa_c) = (ea.peer_id("c").unwrap(), ec.peer_id("a").unwrap());
+    expect(&rc, &Ev::Up(pa_c));
+    expect(&ra, &Ev::Up(pc));
+    round_trip(&ea, pb, &rb, pa, b"unaffected");
+    expect_quiet(&rb, Duration::from_millis(100));
 }
 
 #[test]
