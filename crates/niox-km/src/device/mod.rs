@@ -10,7 +10,8 @@
 //! - [`Capture`] waits for keys to be released, grabs a device exclusively,
 //!   and delivers its events one frame at a time. A `SYN_DROPPED` is
 //!   recovered from by comparing against the kernel's key state, so a lost
-//!   release can't leave a key stuck down.
+//!   release can't leave a key stuck down, and by re-reading its axis
+//!   values. [`Capture::absolute_state`] reads them at any time.
 //! - [`VirtualDevice`] is a uinput device for one class, created from
 //!   [`Capabilities`](crate::Capabilities), that plays frames.
 //! - [`Monitor`] reports input device nodes as they're plugged in and
@@ -25,6 +26,7 @@
 //! closes, which happens on drop, on unwind, and on any process exit
 //! (including `SIGKILL`). The guards above make the *orderly* case prompt.
 
+mod absolute;
 mod capture;
 mod discover;
 mod monitor;

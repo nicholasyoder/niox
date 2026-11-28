@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use niox_config::Hotkey;
 
+use crate::abs::AbsoluteState;
 use crate::caps::Capabilities;
 use crate::class::DeviceClass;
 use crate::event::{EV_KEY, InputEvent, KEY_DOWN};
@@ -86,8 +87,15 @@ struct Pending {
 /// cycle once it has a session *and* has acknowledged every class at
 /// least once in that session (so it has a device to play each into); a
 /// class added later doesn't take it out again. Whenever focus leaves a
-/// target, everything held there is released. When a client's session
-/// drops, the client releases its own keys.
+/// target, everything held there is released, and touches in progress
+/// are ended. When a client's session drops, the client releases its own
+/// keys.
+///
+/// Each absolute class's axis values are kept (see [`AbsoluteState`]),
+/// seeded from the devices with [`HostKm::set_absolute_state`], and the
+/// focused target gets them as a frame of their own before its first
+/// frame in that class: when focus moves to it, and when its device
+/// may have been recreated.
 #[derive(Debug)]
 pub struct HostKm<P> {
     switcher: Switcher,
@@ -106,6 +114,11 @@ pub struct HostKm<P> {
     caps: BTreeMap<DeviceClass, Capabilities>,
     /// Each class's generation, bumped whenever its capabilities change.
     generations: BTreeMap<DeviceClass, u32>,
+    /// Each absolute class's axis values.
+    absolute: BTreeMap<DeviceClass, AbsoluteState>,
+    /// The absolute classes the focused target is up to date in, since
+    /// focus last moved.
+    synced: BTreeSet<DeviceClass>,
 }
 
 impl<P: Copy + Eq> HostKm<P> {
@@ -123,6 +136,11 @@ impl<P: Copy + Eq> HostKm<P> {
             check_caps(c)?;
         }
         let generations = caps.keys().map(|&class| (class, 1)).collect();
+        let absolute = caps
+            .iter()
+            .filter(|(class, _)| matches!(class, DeviceClass::Absolute(_)))
+            .map(|(&class, c)| (class, AbsoluteState::new(c)))
+            .collect();
         let ring = FocusRing::new(clients);
         let clients = ring.clients().map(Client::new).collect();
         Ok(Self {
@@ -135,6 +153,8 @@ impl<P: Copy + Eq> HostKm<P> {
             host_held: Held::new(),
             caps,
             generations,
+            absolute,
+            synced: BTreeSet::new(),
         })
     }
 
@@ -186,7 +206,7 @@ impl<P: Copy + Eq> HostKm<P> {
             self.release(focus, out);
         }
         if let Some(new) = self.ring.set_clients(clients.iter().map(|&(p, _)| p)) {
-            out.push(HostOutput::Focus(new));
+            self.focus_moved(new, out);
         }
 
         let mut old = std::mem::take(&mut self.clients);
@@ -214,6 +234,23 @@ impl<P: Copy + Eq> HostKm<P> {
     /// releases don't reach the new device without a press.
     pub fn local_device_replaced(&mut self, class: DeviceClass) {
         self.host_held.remove(&class);
+        if self.focus() == Target::Host {
+            self.synced.remove(&class);
+        }
+    }
+
+    /// A device in absolute class `class` was grabbed, or its events were
+    /// lost: `events` set its axes to their current values (as
+    /// [`AbsoluteState::apply`] takes them). The focused target is
+    /// brought up to date before its next frame in the class. Ignored for
+    /// other classes.
+    pub fn set_absolute_state(&mut self, class: DeviceClass, events: &[InputEvent]) {
+        if let Some(state) = self.absolute.get_mut(&class) {
+            for ev in events {
+                state.apply(ev);
+            }
+            self.synced.remove(&class);
+        }
     }
 
     /// Clients in the focus cycle (connected, with their devices), in
@@ -258,7 +295,7 @@ impl<P: Copy + Eq> HostKm<P> {
                 self.emit(old, class, std::mem::take(&mut current), out);
                 if let Some(new) = self.ring.advance() {
                     self.release(old, out);
-                    out.push(HostOutput::Focus(new));
+                    self.focus_moved(new, out);
                 }
             }
             if self.next_hotkey.is_some() {
@@ -266,6 +303,11 @@ impl<P: Copy + Eq> HostKm<P> {
             }
         }
         self.emit(self.focus(), class, current, out);
+        if let Some(state) = self.absolute.get_mut(&class) {
+            for ev in frame {
+                state.apply(ev);
+            }
+        }
     }
 
     /// Moves focus to `target` (e.g. on a `nioxctl focus` request).
@@ -277,7 +319,7 @@ impl<P: Copy + Eq> HostKm<P> {
         let old = self.focus();
         if let Some(new) = self.ring.focus(target)? {
             self.release(old, out);
-            out.push(HostOutput::Focus(new));
+            self.focus_moved(new, out);
         }
         Ok(())
     }
@@ -297,7 +339,7 @@ impl<P: Copy + Eq> HostKm<P> {
         // new session has no devices until it acknowledges, so the client
         // leaves the focus cycle (and focus, if it had it) until then.
         if let Some(new) = self.ring.set_available(peer, false) {
-            out.push(HostOutput::Focus(new));
+            self.focus_moved(new, out);
         }
         let classes: Vec<DeviceClass> = self.caps.keys().copied().collect();
         for class in classes {
@@ -316,7 +358,7 @@ impl<P: Copy + Eq> HostKm<P> {
         c.pending.clear();
         c.acked.clear();
         if let Some(new) = self.ring.set_available(peer, false) {
-            out.push(HostOutput::Focus(new));
+            self.focus_moved(new, out);
         }
     }
 
@@ -342,8 +384,12 @@ impl<P: Copy + Eq> HostKm<P> {
         {
             c.pending.remove(&class);
         }
-        // Any ack from this session means the client has that device.
+        // Any ack from this session means the client has that device. It
+        // may be a new one, which needs bringing up to date.
         c.acked.insert(class);
+        if self.ring.focused() == Target::Client(peer) {
+            self.synced.remove(&class);
+        }
         if self.caps.keys().all(|class| c.acked.contains(class)) {
             self.ring.set_available(peer, true);
         }
@@ -364,6 +410,10 @@ impl<P: Copy + Eq> HostKm<P> {
             return Ok(());
         }
         check_caps(&caps)?;
+        if matches!(class, DeviceClass::Absolute(_)) {
+            self.absolute.entry(class).or_default().reshape(&caps);
+            self.synced.remove(&class);
+        }
         self.caps.insert(class, caps);
         let generation = self.generations.entry(class).or_insert(0);
         *generation = generation.wrapping_add(1);
@@ -438,21 +488,60 @@ impl<P: Copy + Eq> HostKm<P> {
         }
     }
 
-    /// Releases everything held on `target`, on every device.
+    /// Releases everything held on `target` (the focused one, about to
+    /// lose focus), on every device, and ends the touches in progress on
+    /// the absolute devices it's up to date in.
     fn release(&mut self, target: Target<P>, out: &mut Vec<HostOutput<P>>) {
-        let releases: Vec<(DeviceClass, Vec<InputEvent>)> = match self.held_all(target) {
+        let mut releases: BTreeMap<DeviceClass, Vec<InputEvent>> = match self.held_all(target) {
             Some(held) => held
                 .iter_mut()
                 .map(|(&class, keys)| (class, keys.release_all()))
                 .collect(),
-            None => Vec::new(),
+            None => BTreeMap::new(),
         };
+        for &class in &self.synced {
+            if let Some(state) = self.absolute.get(&class) {
+                releases
+                    .entry(class)
+                    .or_default()
+                    .extend(state.end_touches());
+            }
+        }
         for (class, events) in releases {
             self.emit(target, class, events, out);
         }
     }
 
+    /// Focus has moved to `new` (after [`HostKm::release`] on the old
+    /// target, if it had any): it isn't up to date in any absolute class
+    /// yet.
+    fn focus_moved(&mut self, new: Target<P>, out: &mut Vec<HostOutput<P>>) {
+        self.synced.clear();
+        out.push(HostOutput::Focus(new));
+    }
+
     fn emit(
+        &mut self,
+        target: Target<P>,
+        class: DeviceClass,
+        events: Vec<InputEvent>,
+        out: &mut Vec<HostOutput<P>>,
+    ) {
+        if events.is_empty() {
+            return;
+        }
+        // Only the focused target is ever sent frames, apart from the
+        // releases as focus leaves it, by which time it's up to date.
+        if let Some(state) = self.absolute.get(&class)
+            && self.synced.insert(class)
+        {
+            let sync = state.sync();
+            self.send_frame(target, class, sync, out);
+        }
+        self.send_frame(target, class, events, out);
+    }
+
+    fn send_frame(
         &mut self,
         target: Target<P>,
         class: DeviceClass,
@@ -1277,5 +1366,140 @@ mod tests {
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a']);
         r.km.on_message('b', &ack(abs, 1)).unwrap();
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a', 'b']);
+    }
+
+    const ABS_Y: u16 = 0x01;
+    const MT_Y: u16 = 0x36;
+    const BTN_TOUCH: u16 = 0x14a;
+    const TOUCHPAD: DeviceClass = DeviceClass::Absolute(0);
+
+    fn abs(code: u16, value: i32) -> InputEvent {
+        InputEvent::new(crate::event::EV_ABS, code, value)
+    }
+
+    /// A one-slot touchpad (ABS_Y, its slot's Y, and BTN_TOUCH), with 'a'
+    /// connected and acked.
+    fn touchpad_rig() -> Rig {
+        let range = crate::AbsInfo {
+            maximum: 1000,
+            ..crate::AbsInfo::default()
+        };
+        let mut c = Capabilities::new();
+        c.insert(EV_KEY, BTN_TOUCH).unwrap();
+        c.insert_abs(ABS_Y, range).unwrap();
+        c.insert_abs(MT_Y, range).unwrap();
+        c.insert_abs(crate::ABS_MT_TRACKING_ID, range).unwrap();
+        c.insert_abs(crate::ABS_MT_SLOT, crate::AbsInfo::default())
+            .unwrap();
+        let hotkey = Hotkey {
+            key1: META,
+            key2: Some(GRAVE),
+        };
+        let mut classes = keyboard_only(caps());
+        classes.insert(TOUCHPAD, c);
+        let mut r = Rig {
+            km: HostKm::new(hotkey, ['a'], classes).unwrap(),
+            now: Instant::now(),
+        };
+        let mut out = vec![];
+        r.km.peer_up('a', r.now, &mut out);
+        r.ack_all(&out);
+        r
+    }
+
+    fn touch(id: i32, y: Option<i32>) -> Vec<InputEvent> {
+        let mut f = vec![abs(crate::ABS_MT_TRACKING_ID, id)];
+        if let Some(y) = y {
+            f.extend([abs(MT_Y, y), abs(ABS_Y, y)]);
+        }
+        f.push(key(BTN_TOUCH, if id == -1 { KEY_UP } else { KEY_DOWN }));
+        f
+    }
+
+    /// What the device ends up with after a sync of slot Y `y`.
+    fn sync_to(y: i32) -> Vec<InputEvent> {
+        vec![
+            abs(ABS_Y, y),
+            abs(crate::ABS_MT_SLOT, 0),
+            abs(MT_Y, y),
+            abs(crate::ABS_MT_TRACKING_ID, -1),
+            abs(crate::ABS_MT_SLOT, 0),
+        ]
+    }
+
+    #[test]
+    fn a_target_gaining_focus_gets_absolute_values_first() {
+        let mut r = touchpad_rig();
+        // The host's device starts with what the kernel reports.
+        r.km.set_absolute_state(TOUCHPAD, &[abs(ABS_Y, 300), abs(MT_Y, 300)]);
+        assert_eq!(
+            r.frame_in(TOUCHPAD, &touch(1, Some(400))),
+            [
+                local(TOUCHPAD, sync_to(300)),
+                local(TOUCHPAD, touch(1, Some(400)))
+            ]
+        );
+        assert_eq!(
+            r.frame_in(TOUCHPAD, &touch(-1, None)),
+            [local(TOUCHPAD, touch(-1, None))],
+            "only once"
+        );
+
+        // A touch at the same Y has none: the client gets it first.
+        r.hotkey();
+        assert_eq!(
+            sent(&r.frame_in(TOUCHPAD, &touch(2, None))),
+            [('a', sync_to(400)), ('a', touch(2, None))]
+        );
+        // A keyboard has nothing to sync.
+        assert_eq!(sent(&r.press(A)), [('a', vec![key(A, KEY_DOWN)])]);
+    }
+
+    #[test]
+    fn a_touch_in_progress_ends_when_focus_leaves() {
+        let mut r = touchpad_rig();
+        r.hotkey();
+        r.frame_in(TOUCHPAD, &touch(5, Some(100)));
+        let out = r.hotkey();
+        assert_eq!(
+            sent(&out),
+            [(
+                'a',
+                vec![
+                    key(BTN_TOUCH, KEY_UP),
+                    abs(crate::ABS_MT_SLOT, 0),
+                    abs(crate::ABS_MT_TRACKING_ID, -1),
+                    abs(crate::ABS_MT_SLOT, 0),
+                ]
+            )]
+        );
+        // The host starts with no touch, and the touch's end doesn't
+        // reach it.
+        assert_eq!(
+            r.frame_in(TOUCHPAD, &touch(-1, None)),
+            [
+                local(TOUCHPAD, sync_to(100)),
+                local(TOUCHPAD, vec![abs(crate::ABS_MT_TRACKING_ID, -1)])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recreated_device_is_brought_up_to_date() {
+        let mut r = touchpad_rig();
+        r.hotkey();
+        r.frame_in(TOUCHPAD, &touch(1, Some(100)));
+        r.frame_in(TOUCHPAD, &touch(-1, None));
+        // The client acks new capabilities: its device may be new.
+        r.km.on_message('a', &ack(TOUCHPAD, 1)).unwrap();
+        assert_eq!(
+            sent(&r.frame_in(TOUCHPAD, &touch(2, None))),
+            [('a', sync_to(100)), ('a', touch(2, None))]
+        );
+        // So is a newly grabbed device's.
+        r.km.set_absolute_state(TOUCHPAD, &[abs(ABS_Y, 7)]);
+        let out = sent(&r.frame_in(TOUCHPAD, &touch(-1, None)));
+        assert_eq!(out[0].1[0], abs(ABS_Y, 7));
+        assert_eq!(out.len(), 2);
     }
 }

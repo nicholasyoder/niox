@@ -10,7 +10,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use tracing::warn;
 
-use super::{DeviceError, InputDevice, Stop};
+use super::{DeviceError, InputDevice, Stop, absolute};
 use crate::event::{EV_KEY, EV_SYN, InputEvent, KEY_DOWN, KEY_UP, SYN_DROPPED, SYN_REPORT};
 
 /// How often to recheck for held keys while waiting to grab.
@@ -74,6 +74,14 @@ impl Capture {
 
     pub fn name(&self) -> &str {
         self.dev.name()
+    }
+
+    /// The device's current absolute axis values, as events that set
+    /// them: each axis, then each multitouch slot's (with the touches in
+    /// progress), ending on the current slot. Empty without absolute
+    /// axes. See [`HostKm::set_absolute_state`](crate::HostKm::set_absolute_state).
+    pub fn absolute_state(&self) -> Vec<InputEvent> {
+        absolute::absolute_state(&self.dev)
     }
 
     /// Reads the device until `stop` triggers or the device goes away,
@@ -141,10 +149,11 @@ impl Capture {
                 let ev = self.buf[i];
                 if self.framer.push(ev, &mut on_frame) {
                     let now = key_state(&self.dev);
-                    let fix = self.framer.resync(now);
+                    let mut fix = self.framer.resync(now);
+                    fix.extend(absolute::absolute_state(&self.dev));
                     warn!(
                         path = %self.dev.path.display(),
-                        "input events were dropped; resynchronized key state"
+                        "input events were dropped; resynchronized key and axis state"
                     );
                     if !fix.is_empty() {
                         on_frame(&fix);

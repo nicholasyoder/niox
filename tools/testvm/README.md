@@ -75,7 +75,7 @@ All verified working:
 - Fake a touchpad (the VMs have none): copy `fake-touchpad.py` over and
   run `sudo python3 -I fake-touchpad.py [--swipe]` on the VM; it makes
   a uinput clickpad until killed (`--swipe` also plays a one-finger
-  swipe every 3 s).
+  swipe every 3 s; `--stdin` taps where each `tap X Y` line says).
 - Fake a USB keyboard's media-key nodes: `fake-keyboard.py` makes a
   keyboard, its "System Control" and "Consumer Control" siblings (tied
   to it by `phys`), and a standalone power button, and presses keys on

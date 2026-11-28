@@ -16,11 +16,15 @@
 //!   come and go.
 //! - [`HeldKeys`]: which keys are down on a target, so they can be
 //!   released when focus leaves it or its connection drops.
+//! - [`AbsoluteState`]: an absolute device's axis values, so a target
+//!   gaining focus can be brought up to date (the kernel drops values
+//!   that haven't changed).
 //! - [`HostKm`] and [`ClientKm`]: the two ends of the protocol, built from
 //!   the above, including the acknowledged capabilities exchange.
 //! - [`device`] (Linux): discovering, grabbing, and reading keyboards and
 //!   mice, and playing frames into a uinput device.
 
+mod abs;
 mod caps;
 mod class;
 mod client;
@@ -33,6 +37,7 @@ mod host;
 mod hotkey;
 pub mod wire;
 
+pub use abs::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, AbsoluteState};
 pub use caps::{AbsInfo, Capabilities, CapsError};
 pub use class::{DeviceClass, DeviceKind, MAX_ABSOLUTE, add_device, class_for};
 pub use client::{ClientKm, ClientOutput};

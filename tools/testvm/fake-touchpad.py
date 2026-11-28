@@ -5,9 +5,11 @@ Run as root on a test VM (the VMs' QEMU tablet is an absolute mouse, not
 a touchpad). The device lives until this gets SIGINT or SIGTERM
 (a backgrounded `&` job ignores SIGINT, so stop one with `kill`). With --swipe, it
 also plays a one-finger swipe every few seconds, so motion from it can be
-watched on a client.
+watched on a client. With --stdin, each `tap X Y` line read plays a
+one-finger tap at (X, Y), out of 3000 x 2000; tapping the same spot twice
+shows whether a client gets values the kernel didn't repeat.
 
-    sudo python3 -I fake-touchpad.py [--swipe]
+    sudo python3 -I fake-touchpad.py [--swipe | --stdin]
 
 Only the standard library is used, so it runs on a stock VM.
 """
@@ -105,14 +107,45 @@ def swipe(fd, tracking_id):
     ])
 
 
+def tap(fd, tracking_id, x, y):
+    emit(fd, [
+        (EV_ABS, ABS_MT_SLOT, 0), (EV_ABS, ABS_MT_TRACKING_ID, tracking_id),
+        (EV_ABS, ABS_MT_POSITION_X, x), (EV_ABS, ABS_MT_POSITION_Y, y),
+        (EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOOL_FINGER, 1),
+        (EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y), (EV_ABS, ABS_PRESSURE, 60),
+    ])
+    time.sleep(0.05)
+    emit(fd, [
+        (EV_ABS, ABS_MT_TRACKING_ID, -1), (EV_KEY, BTN_TOUCH, 0),
+        (EV_KEY, BTN_TOOL_FINGER, 0), (EV_ABS, ABS_PRESSURE, 0),
+    ])
+
+
+def read_taps(fd):
+    n = 0
+    for line in sys.stdin:
+        words = line.split()
+        if len(words) == 3 and words[0] == "tap":
+            n += 1
+            tap(fd, n, int(words[1]), int(words[2]))
+            print(f"tapped {words[1]} {words[2]}", flush=True)
+        elif words:
+            print(f"expected `tap X Y`, got {line.strip()!r}", file=sys.stderr, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--swipe", action="store_true", help="swipe every 3 s")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--swipe", action="store_true", help="swipe every 3 s")
+    mode.add_argument("--stdin", action="store_true", help="tap where each `tap X Y` line says")
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     fd = create()
     print(f"created {NAME.decode()}", flush=True)
     try:
+        if args.stdin:
+            read_taps(fd)
+            return 0
         n = 0
         while True:
             time.sleep(3)

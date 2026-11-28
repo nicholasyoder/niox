@@ -554,6 +554,12 @@ fn capture(
         }
     };
     info!(path = %path.display(), name = capture.name(), %class, "grabbed");
+    // Frames from it are relative to its current axis values (the kernel
+    // drops ones that haven't changed), which nothing has seen yet.
+    let axes = capture.absolute_state();
+    if !axes.is_empty() {
+        lock(state).km.set_absolute_state(class, &axes);
+    }
     let end = capture.run(stop, |frame| {
         lock(state).step(handle, |km, out| km.process_frame(class, frame, out));
     });

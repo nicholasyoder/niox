@@ -334,6 +334,17 @@ user session.
     a key's later repeats and release never reach a target that didn't
     see its press. A client releases everything its host left held when
     the session drops.
+  - *Absolute state.* The kernel drops an `EV_ABS` value that hasn't
+    changed (per slot, for multitouch), relative to the host's own
+    device, so a target that missed earlier frames would keep stale
+    values. The host keeps each absolute class's axis and slot values
+    (`niox_km::AbsoluteState`), seeded at grab from `EVIOCGABS` and
+    `EVIOCGMTSLOTS`, and sends the focused target a frame setting them
+    all before its first frame in that class: when focus moves to it,
+    and when its device may be new (a capabilities ack, a recreated
+    passthrough device, a newly grabbed device). The sync leaves every
+    slot empty, as a held key isn't pressed on the new target, and a
+    target losing focus has its touches in progress ended.
   - *Devices* (`niox_km::device`). Keyboards and mice are found by
     NKMS's heuristic (`BTN_LEFT`, or both `KEY_A` and `KEY_Z`), skipping
     niox's own `niox virtual …` devices. Other nodes of the same
@@ -356,7 +367,7 @@ user session.
     source's repeats are forwarded and the virtual device would add its
     own. After a `SYN_DROPPED`, capture discards through the next
     `SYN_REPORT` and emits whatever releases and presses bring its key
-    state in line with the kernel's; an unplugged device ends with
+    state in line with the kernel's, then its axis values; an unplugged device ends with
     releases for everything it had down. New devices are found by
     listening to the kernel's uevents (`NETLINK_KOBJECT_UEVENT`, the
     stream udevd itself reads), so hot-plug needs neither libudev nor
