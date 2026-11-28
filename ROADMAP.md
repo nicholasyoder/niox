@@ -110,15 +110,7 @@ came from is named in parentheses.
 
 - [x] **Transport: replies follow an old datagram's source** — `Session::open` reports whether a datagram's counter is the newest; the route moves only on those, and never on a replaced session's stragglers once the peer is heard on the new one. (TR-4.)
 
-- [ ] **One user can take every control connection** — the control
-  socket's 64-connection limit (`MAX_CONNECTIONS` in
-  `niox-ipc/src/server.rs`) is global and connections have no idle
-  timeout, so one `niox` group member can hold them all, locking out
-  `nioxctl` and a restarting niox-session. Also cap connections per uid
-  (from the `SO_PEERCRED` already read), say 16, exempting root.
-  (CP-2, low.)
-  *Verification*: an IPC test where one uid's 17th connection is
-  refused while another uid still connects.
+- [x] **One user can take every control connection** — the control socket caps connections at 16 per uid (from `SO_PEERCRED`), root exempt, under the overall 64. (CP-2.)
 
 - [ ] **Sandbox niox-session's user unit** — it feeds peers' audio to
   libroc's C decoder with no hardening at all. Add what a user manager

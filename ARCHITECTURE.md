@@ -179,7 +179,9 @@ user session.
 - Access is restricted by file permissions: root-owned, group `niox`,
   mode `0660`. Membership in the `niox` group is the access boundary.
   Peer credentials (`SO_PEERCRED`) can further restrict which requests a
-  given caller may make.
+  given caller may make. nioxd serves at most 64 connections, and at
+  most 16 for any one uid but root, so one group member can't take
+  them all and lock out `nioxctl` or a restarting niox-session.
 - Protocol: newline-delimited JSON, matching the style NKMS already uses
   for its network protocol. Message volume is low (focus changes, config
   reloads, status) so there's no reason to reach for a binary format or

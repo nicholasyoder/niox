@@ -510,3 +510,40 @@ fn stopping_ends_the_audio_channel() {
     let mut buf = [0; MAX_PACKET];
     assert_eq!(channel.recv(&mut buf).unwrap(), None);
 }
+
+#[test]
+fn one_user_cannot_take_every_connection() {
+    // Root is exempt from the per-user limit.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let f = Fixture::new();
+    let held: Vec<_> = (0..16)
+        .map(|_| {
+            let (mut s, mut r) = f.raw();
+            // Answered, so it's being served.
+            assert!(matches!(
+                raw_request(&mut s, &mut r, r#"{"cmd":"status"}"#),
+                Message::Status(_)
+            ));
+            (s, r)
+        })
+        .collect();
+
+    // The next one from this uid is turned away with a reason.
+    let (_s, mut r) = f.raw();
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    match serde_json::from_str(&line).unwrap() {
+        Message::Error { message } => assert_eq!(message, "too many connections from this user"),
+        other => panic!("{other:?}"),
+    }
+
+    // Closing one makes room again (once the server sees it close).
+    drop(held.into_iter().next());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.client().status().is_err() {
+        assert!(Instant::now() < deadline, "no room after closing one");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -27,6 +27,11 @@ use crate::{MAX_LINE, Outgoing, fds, line, read_line, write_line};
 
 /// Most connections served at once; more are turned away.
 const MAX_CONNECTIONS: usize = 64;
+/// Most connections served at once for any one uid but root, so one
+/// `niox` group member can't take them all and lock out `nioxctl` or a
+/// restarting niox-session. Connections without peer credentials share
+/// one allowance.
+const MAX_CONNECTIONS_PER_UID: usize = 16;
 /// Messages queued for one connection before a subscriber counts as
 /// fallen behind.
 const QUEUE: usize = 256;
@@ -120,8 +125,8 @@ struct Shared {
 #[derive(Default)]
 struct Conns {
     next_id: u64,
-    /// Open connections, to shut down on stop.
-    open: HashMap<u64, UnixStream>,
+    /// Open connections and their peers' uids, to shut down on stop.
+    open: HashMap<u64, (Option<u32>, UnixStream)>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -179,7 +184,7 @@ impl Drop for Server {
         }
         let threads = {
             let mut conns = self.shared.lock_conns();
-            for stream in conns.open.values() {
+            for (_, stream) in conns.open.values() {
                 let _ = stream.shutdown(Shutdown::Both);
             }
             std::mem::take(&mut conns.threads)
@@ -318,38 +323,56 @@ fn accept_loop(shared: &Arc<Shared>, listener: &UnixListener, wake: &PipeReader)
     }
 }
 
+/// Why a connection from `uid` is turned away, given the uids of the
+/// connections already open; `None` if it may be served.
+fn refusal(
+    uid: Option<u32>,
+    open: impl ExactSizeIterator<Item = Option<u32>>,
+) -> Option<&'static str> {
+    if open.len() >= MAX_CONNECTIONS {
+        return Some("too many connections");
+    }
+    if uid != Some(0) && open.filter(|&u| u == uid).count() >= MAX_CONNECTIONS_PER_UID {
+        return Some("too many connections from this user");
+    }
+    None
+}
+
 fn spawn_connection(shared: &Arc<Shared>, mut stream: UnixStream) -> io::Result<()> {
+    let cred = match getsockopt(&stream, sockopt::PeerCredentials) {
+        Ok(cred) => Some(cred),
+        Err(e) => {
+            debug!("control connection without peer credentials: {e}");
+            None
+        }
+    };
+    let uid = cred.map(|c| c.uid());
     let mut conns = shared.lock_conns();
     conns.threads.retain(|t| !t.is_finished());
-    if conns.open.len() >= MAX_CONNECTIONS {
+    if let Some(why) = refusal(uid, conns.open.values().map(|&(uid, _)| uid)) {
         drop(conns);
         let _ = write_line(
             &mut stream,
             &Message::Error {
-                message: "too many connections".into(),
+                message: why.into(),
             },
         );
-        return Err(io::Error::other("too many connections; turned one away"));
+        return Err(io::Error::other(format!(
+            "{why}; turned one away (uid {uid:?})"
+        )));
     }
     let id = conns.next_id;
     conns.next_id += 1;
-    let uid = match getsockopt(&stream, sockopt::PeerCredentials) {
-        Ok(cred) => {
-            debug!(
-                conn = id,
-                uid = cred.uid(),
-                pid = cred.pid(),
-                "control connection"
-            );
-            Some(cred.uid())
-        }
-        Err(e) => {
-            debug!(conn = id, "control connection (no peer credentials: {e})");
-            None
-        }
-    };
+    if let Some(cred) = cred {
+        debug!(
+            conn = id,
+            uid = cred.uid(),
+            pid = cred.pid(),
+            "control connection"
+        );
+    }
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    conns.open.insert(id, stream.try_clone()?);
+    conns.open.insert(id, (uid, stream.try_clone()?));
     let thread = {
         let shared = Arc::clone(shared);
         thread::Builder::new()
@@ -475,5 +498,58 @@ fn write_loop(mut out: UnixStream, rx: &Receiver<Outgoing>) {
             let _ = out.shutdown(Shutdown::Both);
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(uids: &[(Option<u32>, usize)]) -> Vec<Option<u32>> {
+        uids.iter()
+            .flat_map(|&(uid, n)| std::iter::repeat_n(uid, n))
+            .collect()
+    }
+
+    #[test]
+    fn one_uid_gets_at_most_its_share() {
+        let full = open(&[(Some(1000), MAX_CONNECTIONS_PER_UID)]);
+        assert_eq!(
+            refusal(Some(1000), full.iter().copied()),
+            Some("too many connections from this user")
+        );
+        // Another user, and root, still get in.
+        assert_eq!(refusal(Some(1001), full.iter().copied()), None);
+        assert_eq!(refusal(Some(0), full.iter().copied()), None);
+        let almost = open(&[(Some(1000), MAX_CONNECTIONS_PER_UID - 1)]);
+        assert_eq!(refusal(Some(1000), almost.iter().copied()), None);
+    }
+
+    #[test]
+    fn connections_without_credentials_share_one_allowance() {
+        let full = open(&[(None, MAX_CONNECTIONS_PER_UID)]);
+        assert!(refusal(None, full.iter().copied()).is_some());
+        assert_eq!(refusal(Some(1000), full.iter().copied()), None);
+    }
+
+    #[test]
+    fn root_is_held_only_to_the_overall_limit() {
+        let many = open(&[(Some(0), MAX_CONNECTIONS - 1)]);
+        assert_eq!(refusal(Some(0), many.iter().copied()), None);
+        let full = open(&[(Some(0), MAX_CONNECTIONS)]);
+        assert_eq!(
+            refusal(Some(0), full.iter().copied()),
+            Some("too many connections")
+        );
+        let mixed = open(&[
+            (Some(1000), 16),
+            (Some(1001), 16),
+            (Some(1002), 16),
+            (Some(1003), 16),
+        ]);
+        assert_eq!(
+            refusal(Some(1004), mixed.iter().copied()),
+            Some("too many connections")
+        );
     }
 }
