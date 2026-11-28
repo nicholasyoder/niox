@@ -126,6 +126,10 @@ fi
 %{_userunitdir}/niox-session.service
 
 %changelog
+* Sat Nov 28 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.2.2-1
+- Review fixes: media keys follow focus, one virtual device per device
+  class, transport rekeying and handshake hardening (wire protocol 4).
+
 * Fri Nov 27 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.2.1-1
 - Lip sync: players on a client hold video back by the audio's delay to the
   host, the host's own output path included.

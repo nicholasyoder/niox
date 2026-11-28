@@ -5,6 +5,67 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
+## 0.2.2 — 2026-11-28
+
+Fixes and hardening from a whole-project review. The wire protocol
+changed (transport version 4), so upgrade every machine together: a
+0.2.2 machine won't connect to a 0.2.1 one, and logs the version
+mismatch.
+
+Keyboard and mouse:
+
+- **Media keys follow focus**: the "Consumer Control" and "System
+  Control" nodes a keyboard exposes next to its main one are captured
+  with it, so volume, media, sleep, and power keys act on the focused
+  client. Standalone nodes (the power button, the lid switch) stay with
+  the host.
+- **One virtual device per device class**: clients get separate
+  `niox virtual keyboard`, `pointer`, and `absolute N` devices instead
+  of one device with every capability, so a host's touchpad is a
+  touchpad on the client and no longer makes libinput drop its keys and
+  pointer motion.
+- **Touchpads on clients**: absolute state (position, touches in
+  progress) is synced to a client when focus moves to it, so a touch
+  doesn't land at a stale coordinate and get taken for a palm.
+- **Hotkey state**: a hotkey key held while nioxd starts or a keyboard
+  is plugged in, or held on two keyboards at once, no longer inverts
+  the hotkey for good.
+- **Hot-plug** no longer stalls all input while the host's passthrough
+  device is recreated.
+
+Transport:
+
+- **Rekeying**: sessions re-handshake every 2 minutes without
+  dropping the connection.
+- **Handshake hardening**: handshake initiations carry a per-peer MAC
+  checked before any key exchange, and answering them is rate limited.
+- Replies no longer follow the source address of an old, replayed
+  datagram, and a peer's new address can't be overwritten by a stale
+  DNS lookup.
+- Less CPU per received datagram on a busy client.
+
+Audio:
+
+- A host with no output device waits for one instead of remaking each
+  client's player every few seconds.
+- After a PipeWire restart, a client's previous default output is still
+  put back when the niox output goes away.
+- Clients with a large PipeWire quantum (8192 frames, a common
+  power-saving setting) are heard again.
+- A latency change no longer leaves a client silent until it
+  reconnects.
+
+Config and control:
+
+- A reload of a config without `[identity]` is refused instead of
+  generating a new keypair; the first-run write follows a symlinked
+  `niox.toml`.
+- Peer names longer than 255 bytes, and low-order peer public keys,
+  are rejected.
+- One user can hold at most 16 of the control socket's 64 connections.
+- **Sandboxing**: niox-session's user unit is sandboxed, and nioxd's
+  tightened (`ProtectProc`, `PrivateIPC`, `UMask=0077`).
+
 ## 0.2.1 — 2026-11-27
 
 - **Lip sync on clients**: the "niox → host" output now reports the

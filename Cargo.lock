@@ -588,7 +588,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "niox-audio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "niox-config"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64",
  "getrandom",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "niox-ipc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nix",
  "rustix",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "niox-km"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "niox-roc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "niox-session"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "niox-transport"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "blake2",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "nioxctl"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "nioxd"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
