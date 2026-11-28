@@ -72,6 +72,10 @@ All verified working:
 - Observe a client: `sudo evtest /dev/input/eventN` or
   `sudo libinput debug-events` over SSH.
 - See the screen (e.g. the login prompt): `./screenshot.sh niox-client-a out.png`.
+- Fake a touchpad (the VMs have none): copy `fake-touchpad.py` over and
+  run `sudo python3 -I fake-touchpad.py [--swipe]` on the VM; it makes
+  a uinput clickpad until killed (`--swipe` also plays a one-finger
+  swipe every 3 s).
 - Serial console (e.g. a stuck kickstart): `python3 -I serial-peek.py <vm> [secs]`.
 - Reset: `virsh snapshot-revert <vm> clean` (snapshot taken shut off,
   right after install; then `virsh start <vm>`).

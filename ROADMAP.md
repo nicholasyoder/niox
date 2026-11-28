@@ -79,15 +79,7 @@ came from is named in parentheses.
 
 - [x] **nioxd: reload tests** — the reload diff is a pure function (`km/reload.rs`) with unit tests for each kind of peer change and the host side starting and stopping; a loopback test renames and readdresses a connected peer and keeps its session. (XC-1.)
 
-- [ ] **Verify the unioned virtual device on a touchpad host** — a host
-  with a touchpad may make libinput treat its single unioned virtual
-  device as a touchpad (the fix is the next item, "KM: one virtual
-  device per device class"). The VMs' QEMU tablet is an absolute mouse, so they
-  don't show it. Check a host with a real touchpad, or fake one with
-  uinput (`ABS_MT_*`, `BTN_TOOL_FINGER`, `INPUT_PROP_BUTTONPAD`) on a
-  VM: `libinput list-devices` and `udevadm info` for `niox virtual
-  input`, and whether typing and mouse motion still work on the host
-  and a client. (KM-1, high if confirmed.)
+- [x] **Verify the unioned virtual device on a touchpad host** — confirmed with a uinput clickpad (`tools/testvm/fake-touchpad.py`) on the host VM: `niox virtual input` on host and client turns `ID_INPUT_TOUCHPAD` (no `ID_INPUT_MOUSE`), libinput `pointer gesture` with no keyboard, 1524x1638 mm, and libinput drops all its keys and relative motion though evdev still gets them. (KM-1, high.)
 
 - [ ] **KM: one virtual device per device class** — only if the item
   above, "Verify the unioned virtual device on a touchpad host",
