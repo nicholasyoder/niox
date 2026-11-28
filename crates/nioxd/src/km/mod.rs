@@ -261,6 +261,21 @@ impl Km {
         running.focus(target)
     }
 
+    /// Starts a hotkey capture on a control request. Errors are for the
+    /// requester.
+    pub fn capture_hotkey(&self) -> Result<ipc::Capture, String> {
+        let guard = lock(&self.running);
+        let Some(running) = guard.as_ref() else {
+            return Err("nioxd is stopping".into());
+        };
+        match &running.host {
+            Some(host) => Ok(host.capture_hotkey()),
+            None => {
+                Err("this machine hosts no clients, so nioxd doesn't read its keyboards".into())
+            }
+        }
+    }
+
     /// Stops KM: the capture threads finish (releasing their grabs),
     /// anything held on a client is released there, and then the
     /// transport and every virtual device go away.

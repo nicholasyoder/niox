@@ -7,6 +7,7 @@ use niox_config::Hotkey;
 
 use crate::abs::AbsoluteState;
 use crate::caps::Capabilities;
+use crate::capture::{Captured, HotkeyCapture};
 use crate::class::DeviceClass;
 use crate::event::{EV_KEY, InputEvent, KEY_DOWN};
 use crate::focus::{FocusRing, Target, Unavailable};
@@ -32,6 +33,8 @@ pub enum HostOutput<P> {
     Send { peer: P, message: Message },
     /// Focus moved to a new target.
     Focus(Target<P>),
+    /// The hotkey capture finished: these keys were pressed, in order.
+    HotkeyCaptured(Vec<u16>),
 }
 
 /// Capabilities too large for one message.
@@ -119,6 +122,7 @@ pub struct HostKm<P> {
     /// The absolute classes the focused target is up to date in, since
     /// focus last moved.
     synced: BTreeSet<DeviceClass>,
+    capture: HotkeyCapture,
 }
 
 impl<P: Copy + Eq> HostKm<P> {
@@ -155,6 +159,7 @@ impl<P: Copy + Eq> HostKm<P> {
             generations,
             absolute,
             synced: BTreeSet::new(),
+            capture: HotkeyCapture::new(),
         })
     }
 
@@ -182,6 +187,24 @@ impl<P: Copy + Eq> HostKm<P> {
             self.hotkey = hotkey;
             self.switcher = Switcher::new(hotkey);
         }
+    }
+
+    /// Starts capturing the next key combination pressed (see
+    /// [`HotkeyCapture`]): until it's done, keys pressed reach no target
+    /// and can't switch focus. When every key pressed is up again, a
+    /// [`HostOutput::HotkeyCaptured`] reports them. Does nothing to a
+    /// capture already running.
+    pub fn start_hotkey_capture(&mut self) {
+        self.capture.start();
+    }
+
+    /// Stops a hotkey capture without a result (e.g. it timed out).
+    pub fn cancel_hotkey_capture(&mut self) {
+        self.capture.cancel();
+    }
+
+    pub fn is_capturing_hotkey(&self) -> bool {
+        self.capture.is_running()
     }
 
     /// Replaces the configured clients (after a config reload), in their
@@ -269,6 +292,14 @@ impl<P: Copy + Eq> HostKm<P> {
     ) {
         let mut current = Vec::with_capacity(frame.len() + 1);
         for ev in frame.iter().filter(|ev| !ev.is_frame_boundary()) {
+            match self.capture.process(ev) {
+                Captured::Pass => {}
+                Captured::Swallow => continue,
+                Captured::Done(keys) => {
+                    out.push(HostOutput::HotkeyCaptured(keys));
+                    continue;
+                }
+            }
             let key1 = self.switcher.key1_press().code;
             let decision = self.switcher.process(ev);
             if decision.press_key1_first {
@@ -770,6 +801,47 @@ mod tests {
         assert_eq!(r.hotkey(), [Focus(Client('c'))]);
         assert_eq!(r.hotkey(), [Focus(Host)]);
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a', 'c']);
+    }
+
+    #[test]
+    fn a_hotkey_capture_swallows_keys_and_never_switches() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        r.km.start_hotkey_capture();
+        // The current hotkey is captured rather than switching focus.
+        assert_eq!(r.hotkey(), [HostOutput::HotkeyCaptured(vec![META, GRAVE])]);
+        assert!(!r.km.is_capturing_hotkey());
+        assert_eq!(r.km.focus(), Host);
+        // Then it switches again.
+        assert_eq!(r.hotkey(), [Focus(Client('a'))]);
+    }
+
+    #[test]
+    fn a_hotkey_capture_lets_held_keys_and_other_events_through() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        r.hotkey();
+        r.press(A);
+        r.km.start_hotkey_capture();
+        let wheel = InputEvent::new(EV_REL, 8, 1);
+        assert_eq!(sent(&r.frame_in(Pointer, &[wheel])), [('a', vec![wheel])]);
+        // A was down before: its release reaches the client.
+        assert_eq!(sent(&r.release(A)), [('a', vec![key(A, KEY_UP)])]);
+        assert!(r.km.is_capturing_hotkey());
+        assert_eq!(r.press(SHIFT), []);
+        assert_eq!(r.release(SHIFT), [HostOutput::HotkeyCaptured(vec![SHIFT])]);
+    }
+
+    #[test]
+    fn a_cancelled_hotkey_capture_still_swallows_its_releases() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        r.km.start_hotkey_capture();
+        r.press(META);
+        r.km.cancel_hotkey_capture();
+        // Neither the switcher nor the host sees META's release.
+        assert_eq!(r.release(META), []);
+        assert_eq!(r.hotkey(), [Focus(Client('a'))]);
     }
 
     #[test]

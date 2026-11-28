@@ -7,16 +7,20 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use niox_ipc::audio::{MAX_PACKET, Packet};
 use niox_ipc::protocol::PROTOCOL_VERSION;
 use niox_ipc::{
-    AudioChannel, AudioMode, Client, ClientError, ConfigView, Edit, Edited, Event, Handler,
-    Message, PeerStatus, Publisher, Refusal, Request, Role, Server, ServerError, Setting, Status,
-    Target,
+    AudioChannel, AudioMode, Capture, Client, ClientError, ConfigView, Edit, Edited, Event,
+    Handler, Message, PeerStatus, Publisher, Refusal, Request, Role, Server, ServerError, Setting,
+    Status, Target,
 };
+
+/// Where a hotkey capture's keys go.
+type Keys = SyncSender<Vec<u16>>;
 
 /// Records focus requests; accepts the host and connected clients.
 #[derive(Clone)]
@@ -28,6 +32,10 @@ struct FakeKm {
     audio: Arc<Mutex<(Option<AudioChannel>, Vec<bool>)>>,
     /// The "config file": its revision counts edits.
     config: Arc<Mutex<ConfigView>>,
+    /// Running hotkey captures' senders, and how many were cancelled.
+    captures: Arc<Mutex<(Vec<Keys>, usize)>>,
+    /// Whether this "machine" hosts clients.
+    hosting: bool,
 }
 
 impl Handler for FakeKm {
@@ -95,6 +103,16 @@ impl Handler for FakeKm {
         })
     }
 
+    fn capture_hotkey(&self) -> Result<Capture, String> {
+        if !self.hosting {
+            return Err("this machine hosts no clients".into());
+        }
+        let (tx, rx) = sync_channel(1);
+        self.captures.lock().unwrap().0.push(tx);
+        let captures = Arc::clone(&self.captures);
+        Ok(Capture::new(rx, move || captures.lock().unwrap().1 += 1))
+    }
+
     fn audio_channel(&self, channel: Option<AudioChannel>) {
         let mut audio = self.audio.lock().unwrap();
         audio.1.push(channel.is_some());
@@ -120,6 +138,23 @@ impl FakeKm {
                 audio: Default::default(),
                 peers: vec![],
             })),
+            captures: Arc::default(),
+            hosting: true,
+        }
+    }
+
+    /// Waits for `n` captures to have started and been cancelled `cancelled`
+    /// times in all; returns the running captures' senders.
+    fn captures(&self, n: usize, cancelled: usize) -> Vec<Keys> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = self.captures.lock().unwrap();
+            if (got.0.len() >= n && got.1 >= cancelled) || Instant::now() > deadline {
+                assert_eq!((got.0.len(), got.1), (n, cancelled));
+                return got.0.clone();
+            }
+            drop(got);
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -464,6 +499,58 @@ fn config_and_edits_go_to_the_handler() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert_eq!(c.config().unwrap().revision, "2");
+}
+
+#[test]
+fn a_hotkey_capture_replies_with_the_keys() {
+    let f = Fixture::new();
+    let km = f.km.clone();
+    let presser = std::thread::spawn(move || {
+        km.captures(1, 0)[0].send(vec![29, 56]).unwrap();
+    });
+    assert_eq!(f.client().capture_hotkey(None).unwrap(), [29, 56]);
+    presser.join().unwrap();
+    // Finished, the capture is dropped, which is a no-op for nioxd's.
+    f.km.captures(1, 1);
+}
+
+#[test]
+fn a_hotkey_capture_times_out() {
+    let f = Fixture::new();
+    let started = Instant::now();
+    match f.client().capture_hotkey(Some(Duration::from_millis(200))) {
+        Err(ClientError::Refused { message, .. }) => {
+            assert!(message.contains("no keys pressed"), "{message}");
+        }
+        other => panic!("expected a timeout, got {other:?}"),
+    }
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    f.km.captures(1, 1);
+}
+
+#[test]
+fn closing_the_connection_cancels_a_hotkey_capture() {
+    let f = Fixture::new();
+    let (mut s, _r) = f.raw();
+    s.write_all(b"{\"cmd\":\"capture_hotkey\"}\n").unwrap();
+    f.km.captures(1, 0);
+    drop(s);
+    drop(_r);
+    f.km.captures(1, 1);
+}
+
+#[test]
+fn a_hotkey_capture_can_be_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("niox.sock");
+    let publisher = Publisher::new(status());
+    let mut km = FakeKm::new(publisher.clone());
+    km.hosting = false;
+    let _server = Server::start(&path, None, publisher, km).unwrap();
+    match Client::connect(&path).unwrap().capture_hotkey(None) {
+        Err(ClientError::Refused { message, .. }) => assert!(message.contains("hosts no clients")),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]

@@ -236,6 +236,10 @@ impl ipc::Handler for Control {
         self.0.edit(uid, revision, edits)
     }
 
+    fn capture_hotkey(&self) -> Result<ipc::Capture, String> {
+        self.0.km.capture_hotkey()
+    }
+
     fn audio_channel(&self, channel: Option<ipc::AudioChannel>) {
         self.0.relay.set_channel(channel);
     }

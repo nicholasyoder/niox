@@ -7,6 +7,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -75,6 +76,23 @@ enum Command {
     Unset {
         #[arg(value_parser = clap::builder::PossibleValuesParser::new(Setting::FIELDS))]
         field: String,
+    },
+    /// The focus-switch hotkey.
+    #[command(subcommand)]
+    Hotkey(HotkeyCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum HotkeyCommand {
+    /// Wait for a key combination to be pressed on this machine's
+    /// keyboards and print its evdev codes, e.g. `125,41`, for `nioxctl
+    /// set km.hotkey`. The keys pressed go nowhere else, and the current
+    /// hotkey doesn't switch focus meanwhile.
+    Capture {
+        /// How long to wait, in seconds (nioxd's default is 10, at most
+        /// 60).
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
     },
 }
 
@@ -252,6 +270,19 @@ fn run(args: &Args) -> anyhow::Result<()> {
         }
         Command::Unset { field } => {
             edit_config(&mut client, &mut out, Edit::Set(setting(field, None)?))?;
+        }
+        Command::Hotkey(HotkeyCommand::Capture { timeout }) => {
+            let _ = writeln!(io::stderr(), "press the new hotkey on nioxd's keyboards…");
+            let keys = client.capture_hotkey(timeout.map(Duration::from_secs))?;
+            let codes: Vec<String> = keys.iter().map(u16::to_string).collect();
+            writeln!(out, "{}", codes.join(","))?;
+            if keys.len() > 2 {
+                let _ = writeln!(
+                    io::stderr(),
+                    "nioxctl: {} keys were pressed; a hotkey has one or two",
+                    keys.len()
+                );
+            }
         }
     }
     Ok(())

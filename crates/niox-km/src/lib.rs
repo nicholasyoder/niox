@@ -12,6 +12,8 @@
 //!   relative pointer, or one per absolute device) a captured device's
 //!   input plays into. Capabilities are unioned only within a class.
 //! - [`Switcher`]: the focus-switch hotkey, ported from NKMS.
+//! - [`HotkeyCapture`]: recording the next key combination pressed, to
+//!   set the hotkey by pressing it.
 //! - [`FocusRing`]: cycling focus over the host and its clients as they
 //!   come and go.
 //! - [`HeldKeys`]: which keys are down on a target, so they can be
@@ -26,6 +28,7 @@
 
 mod abs;
 mod caps;
+mod capture;
 mod class;
 mod client;
 #[cfg(target_os = "linux")]
@@ -39,6 +42,7 @@ pub mod wire;
 
 pub use abs::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, AbsoluteState};
 pub use caps::{AbsInfo, Capabilities, CapsError};
+pub use capture::{Captured, HotkeyCapture, MAX_CAPTURED_KEYS};
 pub use class::{DeviceClass, DeviceKind, MAX_ABSOLUTE, add_device, class_for};
 pub use client::{ClientKm, ClientOutput};
 pub use event::*;

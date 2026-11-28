@@ -187,9 +187,9 @@ user session.
   reloads, status) so there's no reason to reach for a binary format or
   protobuf here. Details are in `niox_ipc::protocol`:
   - Requests carry a `cmd` (`status`, `focus`, `subscribe`, `reload`,
-    `audio`, `config`, `edit`), and each gets exactly one reply, in
-    order (`status`, `ok`, `reloaded` listing what changed, `config`,
-    `edited`, or `error` with a message).
+    `audio`, `config`, `edit`, `capture_hotkey`), and each gets exactly
+    one reply, in order (`status`, `ok`, `reloaded` listing what
+    changed, `config`, `edited`, `hotkey`, or `error` with a message).
   - `config` returns the config file's editable part (everything but
     the private key) and its revision, a hash of the file. `edit`
     carries a list of changes (add, change, or remove a peer; set or
@@ -199,6 +199,11 @@ user session.
     the error names the field (`field`) or says it was stale (`stale`).
     Otherwise the reply is `edited`, with the new revision and what the
     reload changed (see "Control plane").
+  - `capture_hotkey` is answered `hotkey`, with the evdev codes of the
+    next key combination pressed on the host's keyboards, once all its
+    keys are up; or an error after its timeout (10s by default, at most
+    60s) or on a machine that hosts no clients. The capture is
+    cancelled if the connection closes first.
   - `audio` asks for the audio channel and is answered `ok`. Then, for as
     long as the connection is open, an `audio` event says whenever it
     gets the channel (the fd comes with that line) or loses it.
@@ -578,7 +583,13 @@ user session.
 - **Hotkey capture happens in nioxd**, which reports the next key
   combination from the real devices as evdev codes. Front ends never map
   toolkit key names to evdev codes, and the captured codes are exactly
-  what the hotkey matcher sees.
+  what the hotkey matcher sees. It runs on the capture path, ahead of
+  the hotkey matcher (`niox_km::HotkeyCapture`): while it runs, keys
+  pressed reach no target and can't trigger the current hotkey, and
+  keys already held when it started pass as usual. Buttons don't count.
+  Concurrent requests share one capture, and it's cancelled once none
+  waits. Setting the result is an ordinary `km.hotkey` edit
+  (`nioxctl hotkey capture`, then `nioxctl set km.hotkey`).
 - **Tray icon** — in niox-session, a StatusNotifierItem via `ksni`
   (D-Bus only, no GUI toolkit, so niox-session still runs with no
   display). It shows focus and nioxd's reachability, and its menu
@@ -605,7 +616,7 @@ niox/
   crates/
     nioxd/             # bin: privileged system service — config owner, KM capture/send/receive/uinput
     niox-session/      # bin: user-session process — audio, tray icon
-    nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits)
+    nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits, hotkey capture)
     niox-km/           # evdev/uinput capture + virtual input, hotkey/focus logic
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)

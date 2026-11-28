@@ -195,6 +195,9 @@ mod tests {
                 Ok(vec!["reloaded".into()])
             })
         }
+        fn capture_hotkey(&self) -> Result<ipc::Capture, String> {
+            Err("not here".into())
+        }
         fn audio_channel(&self, _: Option<AudioChannel>) {}
         fn active_uid(&self) -> Option<u32> {
             None

@@ -11,6 +11,7 @@
 //! {"cmd":"audio"}
 //! {"cmd":"config"}
 //! {"cmd":"edit","revision":"…","edits":[{"op":"set","field":"audio.mode","value":"follow-focus"}]}
+//! {"cmd":"capture_hotkey","timeout_ms":10000}
 //! ```
 //!
 //! An `edit` carries a list of changes, applied all or none:
@@ -27,7 +28,8 @@
 //!
 //! Everything nioxd sends carries a `type`. `status` answers `status` and
 //! `subscribe` (as the starting snapshot), `reloaded` answers a successful
-//! `reload`, `config` answers `config`, `edited` a successful `edit`, `ok`
+//! `reload`, `config` answers `config`, `edited` a successful `edit`,
+//! `hotkey` a successful `capture_hotkey`, `ok`
 //! and `error` answer the rest, and `event` lines follow a `subscribe`
 //! (`audio` events follow an `audio` request instead):
 //!
@@ -42,6 +44,7 @@
 //!  "audio":{"enabled":true,"mode":"always-mix","latency_ms":200},
 //!  "peers":[{"name":"desk","address":"192.168.1.20","public_key":"…","role":"client"}]}
 //! {"type":"edited","revision":"…","changes":["peer \"desk\" added"]}
+//! {"type":"hotkey","keys":[125,41]}
 //! {"type":"error","message":"no client named \"desk\""}
 //! {"type":"error","message":"audio.latency_ms: 5 is out of range (10..=2000)","field":"audio.latency_ms"}
 //! {"type":"event","event":"focus","focus":{"client":"desk"}}
@@ -58,6 +61,15 @@
 //! error about one field names it in `field`, as the config's errors do
 //! (`audio.mode`, `peer[1] ("desk").address`).
 //!
+//! A `capture_hotkey` reply comes once the next key combination pressed
+//! on the host's keyboards is released: its evdev key codes in press
+//! order, ready for a `km.hotkey` edit (which refuses more than two).
+//! Until then those keys reach no target, and the current hotkey doesn't
+//! switch focus. It's an error after `timeout_ms` (default
+//! [`CAPTURE_TIMEOUT_DEFAULT_MS`], at most [`CAPTURE_TIMEOUT_MAX_MS`]),
+//! on a machine that hosts no clients, and the capture is cancelled if
+//! the connection closes first.
+//!
 //! An `audio` event with `granted: true` carries the audio channel: one
 //! end of a socketpair, passed with the line (`SCM_RIGHTS`; see
 //! [`crate::audio`]).
@@ -69,6 +81,12 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped when a change would break existing readers.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// How long a [`Request::CaptureHotkey`] waits without a `timeout_ms`.
+pub const CAPTURE_TIMEOUT_DEFAULT_MS: u64 = 10_000;
+/// The longest a [`Request::CaptureHotkey`] waits; longer timeouts are
+/// cut to this.
+pub const CAPTURE_TIMEOUT_MAX_MS: u64 = 60_000;
 
 /// A request to nioxd.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +118,14 @@ pub enum Request {
     /// [`Message::Error`] if the file changed since `revision` or the
     /// result is invalid, in which case the file is left as it was.
     Edit { revision: String, edits: Vec<Edit> },
+    /// Report the next key combination pressed on this machine's
+    /// keyboards (see the module docs). Reply: [`Message::Hotkey`], or
+    /// [`Message::Error`] on a timeout or if this machine hosts no
+    /// clients.
+    CaptureHotkey {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
 }
 
 /// One change to the config file, in an [`Request::Edit`].
@@ -202,6 +228,11 @@ pub enum Message {
     Edited {
         revision: String,
         changes: Vec<String>,
+    },
+    /// The keys of a captured combination, as evdev codes in the order
+    /// they were pressed.
+    Hotkey {
+        keys: Vec<u16>,
     },
     Error {
         message: String,
@@ -416,6 +447,16 @@ mod tests {
         roundtrip(&Request::Reload, r#"{"cmd":"reload"}"#);
         roundtrip(&Request::Audio, r#"{"cmd":"audio"}"#);
         roundtrip(
+            &Request::CaptureHotkey { timeout_ms: None },
+            r#"{"cmd":"capture_hotkey"}"#,
+        );
+        roundtrip(
+            &Request::CaptureHotkey {
+                timeout_ms: Some(5000),
+            },
+            r#"{"cmd":"capture_hotkey","timeout_ms":5000}"#,
+        );
+        roundtrip(
             &Request::Focus {
                 target: Target::Host,
             },
@@ -514,6 +555,12 @@ mod tests {
                 changes: vec!["hotkey changed".into()],
             },
             r#"{"type":"reloaded","changes":["hotkey changed"]}"#,
+        );
+        roundtrip(
+            &Message::Hotkey {
+                keys: vec![125, 41],
+            },
+            r#"{"type":"hotkey","keys":[125,41]}"#,
         );
         roundtrip(
             &Message::error("nope"),

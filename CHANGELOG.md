@@ -14,6 +14,10 @@ and `debian/changelog` carry a one-line summary of each release.
   layout, and refuses an edit that fails validation (naming the field)
   or was made against a version of the file that has since changed.
   `nioxctl config` shows the editable settings and peers.
+- **Set the hotkey by pressing it**: `nioxctl hotkey capture` waits for
+  a key combination on the host's keyboards and prints its key codes,
+  ready for `nioxctl set km.hotkey`. The keys pressed go nowhere else,
+  and the current hotkey doesn't switch focus meanwhile.
 
 ## 0.2.2 — 2026-11-28
 

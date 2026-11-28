@@ -224,6 +224,10 @@ mod tests {
             Err(String::from("not in this test").into())
         }
 
+        fn capture_hotkey(&self) -> Result<niox_ipc::Capture, String> {
+            Err("not in this test".into())
+        }
+
         fn edit(
             &self,
             _: Option<u32>,

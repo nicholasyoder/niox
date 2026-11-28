@@ -22,6 +22,7 @@
 
 mod arbiter;
 pub mod audio;
+mod capture;
 mod client;
 mod fds;
 pub mod protocol;
@@ -30,6 +31,7 @@ pub mod seat;
 mod server;
 
 pub use audio::AudioChannel;
+pub use capture::Capture;
 pub use client::{Client, ClientError, Subscription};
 pub use protocol::{
     AudioMode, AudioSettings, ConfigView, Edit, Edited, Event, Message, PeerChanges, PeerConfig,

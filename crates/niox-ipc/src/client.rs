@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use crate::audio::AudioChannel;
 use crate::fds::FdReader;
-use crate::protocol::{ConfigView, Edit, Edited, Event, Message, Request, Status, Target};
+use crate::protocol::{
+    CAPTURE_TIMEOUT_DEFAULT_MS, CAPTURE_TIMEOUT_MAX_MS, ConfigView, Edit, Edited, Event, Message,
+    Request, Status, Target,
+};
 use crate::{read_line, write_line};
 
 /// How long a request waits for its reply.
@@ -131,12 +134,37 @@ impl Client {
         }
     }
 
+    /// Has nioxd report the next key combination pressed on its
+    /// keyboards, waiting up to `timeout` (nioxd's default if `None`, and
+    /// at most [`CAPTURE_TIMEOUT_MAX_MS`]). Returns the keys' evdev
+    /// codes in press order.
+    pub fn capture_hotkey(&mut self, timeout: Option<Duration>) -> Result<Vec<u16>, ClientError> {
+        let timeout_ms = timeout.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX));
+        let wait = timeout_ms
+            .unwrap_or(CAPTURE_TIMEOUT_DEFAULT_MS)
+            .min(CAPTURE_TIMEOUT_MAX_MS);
+        let request = Request::CaptureHotkey { timeout_ms };
+        match self.request_waiting(&request, Duration::from_millis(wait) + REPLY_TIMEOUT)? {
+            Message::Hotkey { keys } => Ok(keys),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// [`Client::request`] for a request that reloads the config, which
     /// can mean restarting the transport and regrabbing devices.
     fn slow_request(&mut self, request: &Request) -> Result<Message, ClientError> {
+        self.request_waiting(request, RELOAD_TIMEOUT)
+    }
+
+    /// [`Client::request`], waiting up to `wait` for the reply.
+    fn request_waiting(
+        &mut self,
+        request: &Request,
+        wait: Duration,
+    ) -> Result<Message, ClientError> {
         let socket = self.reader.get_ref().stream();
         socket
-            .set_read_timeout(Some(RELOAD_TIMEOUT))
+            .set_read_timeout(Some(wait))
             .map_err(ClientError::Io)?;
         let reply = self.request(request);
         self.reader

@@ -114,15 +114,7 @@ editing the config file.
 
 - [x] **Control API: config edits** — `config` (the editable config, no private key, with a revision hashing the file) and `edit` (add/change/remove a peer, set/unset `[transport]`/`[km]`/`[audio]` fields, all or none) on the control socket; nioxd applies edits with `toml_edit` (`niox_config::edit`), validates, writes atomically, and reloads under the reload lock, refusing stale or invalid edits (`field`/`stale` on the error) with the file untouched; `nioxctl config`, `peer add|set|remove`, `set`, `unset`.
 
-- [ ] **Control API: hotkey capture** — a request that has nioxd report
-  the next key combination pressed on any of its keyboards, as evdev
-  codes, so front ends never translate toolkit key names. The current
-  hotkey doesn't switch focus while a capture is running, and a capture
-  ends on a timeout or when its connection closes. `nioxctl hotkey
-  capture` prints the result, which `nioxctl set km.hotkey` applies.
-  *Verification*: on a VM driven with `virsh send-key`, a capture
-  returns the pressed codes, pressing the current hotkey during it
-  doesn't move focus, and the captured hotkey switches focus once set.
+- [x] **Control API: hotkey capture** — `capture_hotkey` on the control socket reports the next combination pressed on the host's keyboards as evdev codes in press order, once all its keys are up (`niox_km::HotkeyCapture`, ahead of the hotkey matcher: its keys reach no target and the current hotkey can't switch; keys held at the start and buttons pass); it times out (10s default, 60s max) and is cancelled when its connection closes; `nioxctl hotkey capture`; verified on the VMs with `virsh send-key`.
 
 - [ ] **Tray icon** — a StatusNotifierItem in niox-session via `ksni`
   (D-Bus only, no GUI toolkit):

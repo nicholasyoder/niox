@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::os::fd::AsFd as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -46,6 +47,9 @@ pub struct State {
     buf: Vec<u8>,
     publisher: Publisher,
     timer: Timer,
+    /// Control requests waiting on the hotkey capture, by id.
+    captures: Vec<(u64, SyncSender<Vec<u16>>)>,
+    next_capture: u64,
 }
 
 /// How a step tells the timer thread its deadline moved earlier. The
@@ -85,6 +89,13 @@ impl State {
                         ipc::Target::Client(name) => info!(focus = name, "focus moved"),
                     }
                     self.publisher.update(|s| s.focus = Some(target));
+                }
+                HostOutput::HotkeyCaptured(keys) => {
+                    info!(?keys, "hotkey captured");
+                    for (_, tx) in self.captures.drain(..) {
+                        // Room for one, and only ever sent one.
+                        let _ = tx.try_send(keys.clone());
+                    }
                 }
             }
         }
@@ -274,6 +285,8 @@ impl Host {
                     due: None,
                     wake: Arc::new(wake),
                 },
+                captures: Vec::new(),
+                next_capture: 0,
             })),
             startup: Some((monitor, devices)),
             handle: None,
@@ -296,6 +309,34 @@ impl Host {
 
     pub fn set_hotkey(&self, hotkey: Hotkey) {
         lock(&self.state).km.set_hotkey(hotkey);
+    }
+
+    /// Starts a hotkey capture for a control request, or joins the one
+    /// running. Dropping the result stops waiting, and once nobody waits,
+    /// the capture is cancelled.
+    pub fn capture_hotkey(&self) -> ipc::Capture {
+        let (tx, rx) = sync_channel(1);
+        let id = {
+            let mut s = lock(&self.state);
+            let id = s.next_capture;
+            s.next_capture += 1;
+            s.captures.push((id, tx));
+            if !s.km.is_capturing_hotkey() {
+                info!("capturing the next key combination pressed");
+            }
+            s.km.start_hotkey_capture();
+            id
+        };
+        let state = Arc::downgrade(&self.state);
+        ipc::Capture::new(rx, move || {
+            let Some(state) = state.upgrade() else { return };
+            let mut s = lock(&state);
+            s.captures.retain(|&(i, _)| i != id);
+            if s.captures.is_empty() && s.km.is_capturing_hotkey() {
+                s.km.cancel_hotkey_capture();
+                info!("hotkey capture cancelled");
+            }
+        })
     }
 
     /// Moves focus on a control request. Errors are for the requester.

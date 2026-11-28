@@ -62,7 +62,8 @@ Then, on each machine:
    `nioxctl status` shows the peers connect.
 3. Other settings work the same way: `nioxctl config` lists them, and
    e.g. `nioxctl set audio.mode follow-focus` or
-   `nioxctl set km.hotkey 125,41` changes one. Editing
+   `nioxctl set km.hotkey 125,41` changes one (`nioxctl hotkey capture`
+   prints the codes of a combination you press). Editing
    `/etc/niox/niox.toml` by hand works too (see ARCHITECTURE.md's Config
    section), followed by `sudo systemctl reload nioxd` (or
    `nioxctl reload`).

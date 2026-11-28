@@ -9,7 +9,7 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -21,7 +21,11 @@ use tracing::{debug, error, warn};
 
 use crate::arbiter::{Arbiter, Waiter};
 use crate::audio::AudioChannel;
-use crate::protocol::{ConfigView, Edit, Edited, Message, Refusal, Request, Target};
+use crate::capture::Capture;
+use crate::protocol::{
+    CAPTURE_TIMEOUT_DEFAULT_MS, CAPTURE_TIMEOUT_MAX_MS, ConfigView, Edit, Edited, Message, Refusal,
+    Request, Target,
+};
 use crate::publisher::Publisher;
 use crate::{MAX_LINE, Outgoing, fds, line, read_line, write_line};
 
@@ -40,6 +44,9 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the seat's active user is checked while any connection
 /// wants the audio channel.
 const SEAT_POLL: Duration = Duration::from_millis(500);
+/// How often a hotkey capture's result is checked for while its
+/// connection is watched for closing.
+const CAPTURE_POLL: Duration = Duration::from_millis(50);
 
 /// What nioxd does for control requests. Called on the connection's own
 /// thread, never with the [`Publisher`]'s lock held.
@@ -60,6 +67,12 @@ pub trait Handler: Send + Sync + 'static {
     /// changed since (`stale`) or the result is invalid (naming the
     /// `field` where there is one).
     fn edit(&self, uid: Option<u32>, revision: &str, edits: &[Edit]) -> Result<Edited, Refusal>;
+
+    /// Starts capturing the next key combination pressed on this
+    /// machine's keyboards; the server waits for its result, and drops it
+    /// on a timeout or when the connection closes. An error is for the
+    /// caller, e.g. that this machine hosts no clients.
+    fn capture_hotkey(&self) -> Result<Capture, String>;
 
     /// Hands nioxd its end of a newly granted audio channel, whose other
     /// end is on its way to the connection that holds it now; or `None`
@@ -455,6 +468,22 @@ fn serve(shared: &Shared, id: u64, uid: Option<u32>, stream: UnixStream) {
                     Err(refusal) => refusal.into(),
                 }
             }
+            Ok(Request::CaptureHotkey { timeout_ms }) => {
+                let timeout = timeout_ms
+                    .unwrap_or(CAPTURE_TIMEOUT_DEFAULT_MS)
+                    .min(CAPTURE_TIMEOUT_MAX_MS);
+                match shared.handler.capture_hotkey() {
+                    Ok(capture) => {
+                        match wait_for_capture(&stream, &capture, Duration::from_millis(timeout)) {
+                            Some(reply) => reply,
+                            // The connection closed (or the server is
+                            // stopping): dropping the capture cancels it.
+                            None => break,
+                        }
+                    }
+                    Err(message) => Message::error(message),
+                }
+            }
             Ok(Request::Subscribe) => {
                 let Ok(out) = stream.try_clone() else { break };
                 // The status snapshot is queued as the reply.
@@ -492,6 +521,46 @@ fn serve(shared: &Shared, id: u64, uid: Option<u32>, stream: UnixStream) {
     let _ = stream.shutdown(Shutdown::Read);
     if writer.join().is_err() {
         error!(conn = id, "control writer thread panicked");
+    }
+}
+
+/// Waits up to `timeout` for `capture`'s keys. `None` if the connection
+/// closes first, which is checked for while waiting, since the capture
+/// must end with it.
+fn wait_for_capture(stream: &UnixStream, capture: &Capture, timeout: Duration) -> Option<Message> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match capture.keys().try_recv() {
+            Ok(keys) => return Some(Message::Hotkey { keys }),
+            Err(TryRecvError::Disconnected) => {
+                return Some(Message::error(
+                    "the capture was interrupted (keyboard sharing restarted or stopped)",
+                ));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Some(Message::error(format!(
+                "no keys pressed within {}s",
+                timeout.as_secs_f32()
+            )));
+        }
+        let mut fds = [PollFd::new(
+            stream.as_fd(),
+            PollFlags::from_bits_retain(nix::libc::POLLRDHUP),
+        )];
+        let wait = PollTimeout::try_from(left.min(CAPTURE_POLL)).unwrap_or(PollTimeout::MAX);
+        match poll(&mut fds, wait) {
+            Ok(0) | Err(Errno::EINTR) => {}
+            // POLLRDHUP, POLLHUP, or POLLERR: the other end is gone, or
+            // the server shut the connection down.
+            Ok(_) => return None,
+            Err(e) => {
+                warn!("control connection: waiting on a hotkey capture: {e}");
+                return None;
+            }
+        }
     }
 }
 
