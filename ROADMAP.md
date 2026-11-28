@@ -112,16 +112,7 @@ came from is named in parentheses.
 
 - [x] **One user can take every control connection** — the control socket caps connections at 16 per uid (from `SO_PEERCRED`), root exempt, under the overall 64. (CP-2.)
 
-- [ ] **Sandbox niox-session's user unit** — it feeds peers' audio to
-  libroc's C decoder with no hardening at all. Add what a user manager
-  supports without breaking PipeWire: `NoNewPrivileges=yes`,
-  `LockPersonality=yes`, `RestrictSUIDSGID=yes`,
-  `SystemCallArchitectures=native`, `RestrictAddressFamilies=AF_UNIX`,
-  and, if PipeWire's modules allow, `MemoryDenyWriteExecute=yes` and
-  `RestrictNamespaces=yes`. Not `RestrictRealtime=`: PipeWire clients
-  may take realtime scheduling. (XC-2, low.)
-  *Verification*: audio both ways on the VMs with the new unit, and
-  `systemd-analyze --user security niox-session` improves.
+- [x] **Sandbox niox-session's user unit** — `NoNewPrivileges`, `LockPersonality`, `RestrictSUIDSGID`, native syscalls only, `AF_UNIX` only, `MemoryDenyWriteExecute`, `RestrictNamespaces`; exposure 9.4 to 7.4. (XC-2.)
 
 - [ ] **Review cleanups** — small items that aren't bugs:
   - KM's timer thread wakes every 100ms forever, even with no

@@ -13,6 +13,18 @@ Type=exec
 ExecStart=/usr/bin/niox-session
 Restart=on-failure
 RestartSec=1
+# Peers' audio goes through libroc's C decoder here, so take away what it
+# never needs. Only what a user manager can apply: no mount namespaces
+# (ProtectSystem= and friends), and no RestrictRealtime=, since PipeWire
+# clients may take realtime scheduling. The audio channel and PipeWire are
+# both Unix sockets.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
 
 [Install]
 WantedBy=default.target

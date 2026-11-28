@@ -716,6 +716,13 @@ once it has a design.
   regardless of presets, as nioxd is: installing it is the opt-in, and
   the group condition keeps it to niox users. Removal disables it and
   stops running instances, which gives each user's default output back.
+  Since it feeds peers' audio to libroc's C decoder, it's sandboxed as
+  far as a user manager allows without mount namespaces:
+  `NoNewPrivileges=`, `LockPersonality=`, `RestrictSUIDSGID=`, native
+  syscalls only, `AF_UNIX` only (the audio channel and PipeWire),
+  `MemoryDenyWriteExecute=`, and `RestrictNamespaces=`. Not
+  `RestrictRealtime=`, since PipeWire clients may take realtime
+  scheduling.
   - A headless host runs it under a lingering user in the `niox` and
     `audio` groups: logind only grants the sound card to the user active
     on the seat, so a lingering user with no seat session needs the
