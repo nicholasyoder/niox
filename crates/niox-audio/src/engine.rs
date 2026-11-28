@@ -20,9 +20,12 @@
 //! `default.configured.audio.sink`, the key `pactl set-default-sink` and
 //! the desktop's sound settings write. When the sink goes away cleanly,
 //! the previous choice is put back (unless the user picked another one in
-//! the meantime). After a crash the key names a sink that no longer
-//! exists, so the session manager falls back to the best real one, and
-//! picks the niox sink again when niox-session comes back.
+//! the meantime). That choice outlives the connection: after a PipeWire
+//! restart the session manager restores the key as the niox sink, and
+//! what it replaced is still the one to put back. After a crash of
+//! niox-session the key names a sink that no longer exists, so the
+//! session manager falls back to the best real one, and picks the niox
+//! sink again when niox-session comes back.
 //!
 //! If PipeWire isn't running, or goes away, the thread retries with
 //! backoff; the plan is kept and applied once it's back.
@@ -205,8 +208,10 @@ fn run(
 ) {
     let mut retry = RETRY_MIN;
     let mut failing: Option<String> = None;
+    // What the niox sink replaced as the default, kept across connections.
+    let mut replaced = None;
     while !stop.load(Ordering::SeqCst) {
-        match session(streams, commands, stop) {
+        match session(streams, commands, stop, &mut replaced) {
             Ok(()) => {
                 failing = None;
                 retry = RETRY_MIN;
@@ -357,6 +362,9 @@ struct DefaultSink {
     configured: Rc<RefCell<Option<Value>>>,
     /// While the niox sink is the default: what it replaced.
     replaced: Option<Option<Value>>,
+    /// What it replaced when an earlier connection to PipeWire ended,
+    /// until it's claimed again.
+    carried: Option<Option<Value>>,
 }
 
 impl DefaultSink {
@@ -377,16 +385,35 @@ impl DefaultSink {
             return;
         }
         let current = self.configured.borrow().clone();
-        // After a crash the key still names the niox sink, and what it
-        // replaced is lost; there's nothing better to put back than
-        // nothing, which lets the session manager choose.
-        self.replaced = Some(current.filter(|c| !Self::is_ours(Some(c))));
+        self.replaced = Some(Self::to_put_back(current, self.carried.take()));
         let ours = (Some("Spa:String:JSON".to_owned()), Self::ours());
         metadata.set_property(0, DEFAULT_SINK_KEY, ours.0.as_deref(), Some(&ours.1));
         // As PipeWire will echo it, so a release that comes first still
         // sees it as ours.
         *self.configured.borrow_mut() = Some(ours);
         info!("niox sink is the default output");
+    }
+
+    /// What to put back when the niox sink goes, given the key's value as
+    /// it's claimed and what an earlier connection carried. A key naming
+    /// the niox sink was restored by the session manager: after a
+    /// PipeWire restart, the carried value is the one to put back; after a
+    /// crash of niox-session it's lost, and there's nothing better than
+    /// nothing, which lets the session manager choose. Anything else is
+    /// the user's choice, newer than what's carried.
+    fn to_put_back(current: Option<Value>, carried: Option<Option<Value>>) -> Option<Value> {
+        if Self::is_ours(current.as_ref()) {
+            carried.flatten()
+        } else {
+            current
+        }
+    }
+
+    /// What to carry into the next connection: what the niox sink
+    /// replaced, if it was the default when this one ended, or what this
+    /// one was handed and never claimed.
+    fn carry(&mut self) -> Option<Option<Value>> {
+        self.replaced.take().or_else(|| self.carried.take())
     }
 
     /// Puts back what the niox sink replaced, unless the user has chosen
@@ -420,10 +447,13 @@ fn json_name(value: &str) -> Option<String> {
 }
 
 /// One connection to PipeWire, until it fails or the engine stops.
+/// `replaced` is what the niox sink replaced as the default, carried in
+/// from the last connection and out to the next.
 fn session(
     streams: &Arc<Streams>,
     commands: &Mutex<Option<pw::channel::Sender<Command>>>,
     stop: &AtomicBool,
+    replaced: &mut Option<Option<Value>>,
 ) -> Result<(), pw::Error> {
     let mainloop = MainLoopRc::new(None)?;
     let context = ContextRc::new(&mainloop, None)?;
@@ -437,7 +467,10 @@ fn session(
         streams: Arc::clone(streams),
         sink: None,
         players: HashMap::new(),
-        default: DefaultSink::default(),
+        default: DefaultSink {
+            carried: replaced.clone(),
+            ..DefaultSink::default()
+        },
         metadata_sync: None,
         quitting: None,
     }));
@@ -566,6 +599,7 @@ fn session(
     mainloop.run();
 
     let mut state = state.borrow_mut();
+    *replaced = state.default.carry();
     state.players.clear();
     state.sink = None;
     streams.clear_receivers();
@@ -930,6 +964,41 @@ mod tests {
             r#"{"name":"alsa_output.pci"}"#.into()
         ))));
         assert!(!DefaultSink::is_ours(None));
+    }
+
+    /// A key restored as the niox sink puts back what was carried (or
+    /// nothing, with nothing carried); any other value is the user's
+    /// newer choice.
+    #[test]
+    fn put_back_after_reconnect() {
+        let ours = Some((None, DefaultSink::ours()));
+        let speakers = Some((None, r#"{"name":"speakers"}"#.to_owned()));
+        let headset = Some((None, r#"{"name":"headset"}"#.to_owned()));
+        let put_back = DefaultSink::to_put_back;
+        assert_eq!(put_back(ours.clone(), Some(speakers.clone())), speakers);
+        assert_eq!(put_back(ours.clone(), Some(None)), None);
+        assert_eq!(put_back(ours, None), None);
+        assert_eq!(put_back(headset.clone(), Some(speakers.clone())), headset);
+        assert_eq!(put_back(None, Some(speakers)), None);
+        assert_eq!(put_back(headset.clone(), None), headset);
+    }
+
+    /// A connection that ends with the niox sink as the default carries
+    /// what it replaced; one that never claimed passes on what it got.
+    #[test]
+    fn carry_across_connections() {
+        let speakers = Some((None, r#"{"name":"speakers"}"#.to_owned()));
+        let mut default = DefaultSink {
+            replaced: Some(speakers.clone()),
+            ..DefaultSink::default()
+        };
+        assert_eq!(default.carry(), Some(speakers.clone()));
+        let mut unclaimed = DefaultSink {
+            carried: Some(speakers.clone()),
+            ..DefaultSink::default()
+        };
+        assert_eq!(unclaimed.carry(), Some(speakers));
+        assert_eq!(DefaultSink::default().carry(), None);
     }
 
     /// The latency param is a sink's (input direction), in nanoseconds.

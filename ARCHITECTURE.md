@@ -434,8 +434,12 @@ user session.
       set-default-sink` and desktop sound settings write. When the sink
       goes away cleanly (host gone, audio disabled, channel revoked,
       `SIGTERM`), the previous value is put back unless the user chose
-      another output meanwhile. After a crash the key names a sink that
-      no longer exists, so WirePlumber falls back to the best real
+      another output meanwhile. That value is kept across connections
+      to PipeWire: after a PipeWire restart WirePlumber restores the key
+      as the niox sink, and the sink, made again, still puts back what
+      it first replaced (a key naming anything else then is the user's
+      newer choice). After a crash of niox-session the key names a sink
+      that no longer exists, so WirePlumber falls back to the best real
       output and moves playing streams there, and picks the niox sink
       again once niox-session restarts. A host that's down takes the
       sink with it, so a laptop away from its host plays locally.

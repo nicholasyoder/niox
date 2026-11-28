@@ -104,18 +104,7 @@ came from is named in parentheses.
 
 - [x] **Transport: rekeying** — the session's initiator re-handshakes after `Timers::rekey_after` (2 minutes); inits name the session they replace and responses say whether the responder still had it (`Session::continues`), so a rekey swaps sessions with no `Down`/`Up` while the old one receives until 500ms after the peer is heard on the new; while down, answering an init keeps this side's own pending handshake and the first to complete wins; `PROTOCOL_VERSION` 4 (prologue v4). (TR-2, TR-3.)
 
-- [ ] **Audio: a PipeWire restart loses the default output to put
-  back** — what the niox sink replaced lives in a `DefaultSink` made
-  fresh per PipeWire connection (`niox-audio/src/engine.rs`). After a
-  PipeWire restart, WirePlumber restores `default.configured.audio.sink`
-  as `niox_sink`, `claim` takes it for an old crash and records nothing,
-  and when the sink later goes away the key is cleared, not restored.
-  Keep what was replaced in `run`, across sessions: when `claim` finds
-  the key naming the niox sink, use the carried value; if it names
-  anything else, that's the user's newer choice. (AU-1, low.)
-  *Verification*: on a client VM, choose an output, restart PipeWire
-  while the host is connected, disconnect the host, and the chosen
-  output is the default again.
+- [x] **Audio: a PipeWire restart loses the default output to put back** — what the niox sink replaced is carried across PipeWire connections in `run`; a claim that finds the key naming the niox sink puts back the carried value, anything else is the user's newer choice. (AU-1.)
 
 - [ ] **Audio: a host with no output remakes its player every few
   seconds** (unverified) — with no sink at all, a player's stream never
