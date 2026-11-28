@@ -313,7 +313,10 @@ user session.
     be. The capabilities sent to clients, and the passthrough device's,
     are the union of every device seen since startup, so they only grow;
     a device that adds something recreates the passthrough device and
-    resends capabilities, and an unplugged device changes nothing. For
+    resends capabilities, and an unplugged device changes nothing. The
+    new passthrough device is built, and the old one destroyed, outside
+    the lock the capture threads share, so input keeps flowing while it's
+    replaced. For
     `host` peers it creates
     a virtual device per host once that host's capabilities arrive. A
     machine can be both. On the host, each capture thread runs read →

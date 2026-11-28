@@ -82,34 +82,51 @@ impl State {
     /// device's, to cover a newly captured device. They never shrink, so a
     /// device unplugged and plugged back in changes nothing. Returns
     /// `false` if the device can't be used.
-    fn add_capabilities(&mut self, handle: &Handle, caps: &Capabilities) -> bool {
-        let mut union = self.km.capabilities().clone();
-        union.union_with(caps);
-        if union == *self.km.capabilities() {
-            return true;
-        }
+    ///
+    /// The new passthrough device is built, and the old one destroyed,
+    /// without the lock held, since every capture thread needs it for each
+    /// frame: destroying a uinput device waits on the kernel tearing it
+    /// down (around 15 ms on a test VM), and creating one is a round trip
+    /// too. Only the devices thread changes the capabilities, so they
+    /// can't change while it's unlocked.
+    fn add_capabilities(state: &Mutex<Self>, handle: &Handle, caps: &Capabilities) -> bool {
+        let union = {
+            let s = lock(state);
+            let mut union = s.km.capabilities().clone();
+            union.union_with(caps);
+            if union == *s.km.capabilities() {
+                return true;
+            }
+            union
+        };
+        let dev = VirtualDevice::create(&union)
+            .map_err(|e| {
+                warn!(
+                    "{:#}",
+                    anyhow::Error::from(e).context("recreating the passthrough device")
+                );
+            })
+            .ok();
+        let mut s = lock(state);
         let mut result = Ok(());
-        self.step(handle, |km, out| {
-            result = km.set_capabilities(union.clone(), Instant::now(), out);
+        s.step(handle, |km, out| {
+            result = km.set_capabilities(union, Instant::now(), out);
         });
         if let Err(e) = result {
+            drop(s);
             error!(
                 "{:#}",
                 anyhow::Error::from(e).context("can't use a new input device")
             );
             return false;
         }
-        // Destroying the old device releases anything held on it.
-        match VirtualDevice::create(&union) {
-            Ok(dev) => {
-                self.local = Some(dev);
-                self.km.local_device_replaced();
-            }
-            Err(e) => warn!(
-                "{:#}",
-                anyhow::Error::from(e).context("recreating the passthrough device")
-            ),
-        }
+        let old = dev.and_then(|dev| {
+            // Destroying the old device releases anything held on it.
+            s.km.local_device_replaced();
+            s.local.replace(dev)
+        });
+        drop(s);
+        drop(old);
         info!("input capabilities grew; updating clients");
         true
     }
@@ -415,7 +432,7 @@ impl Devices {
     /// Makes sure clients can play what `dev` produces, then starts
     /// capturing it.
     fn add(&mut self, dev: InputDevice) {
-        if !lock(&self.state).add_capabilities(&self.handle, &dev.capabilities()) {
+        if !State::add_capabilities(&self.state, &self.handle, &dev.capabilities()) {
             return;
         }
         let path = dev.path().to_owned();

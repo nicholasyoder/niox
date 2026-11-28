@@ -75,15 +75,7 @@ came from is named in parentheses.
 
 - [x] **Reload without `[identity]` re-keys a running nioxd** — reload uses `niox_config::read`, which never writes; first run writes through a symlink; reloads are serialized. (CP-1.)
 
-- [ ] **Hot-plug stalls all input while the passthrough device is
-  recreated** — `Devices::add` → `State::add_capabilities`
-  (`nioxd/src/km/host.rs`) runs `VirtualDevice::create` (`UI_DEV_CREATE`,
-  then the kernel and udev setting the device up) with the
-  `host::State` lock held, and every capture thread waits on it. Build
-  the new device before taking the lock and swap it in under it.
-  (KM-2, medium.)
-  *Verification*: on the host VM, input from the existing keyboard keeps
-  flowing while a device that adds capabilities is plugged in.
+- [x] **Hot-plug stalls all input while the passthrough device is recreated** — the new passthrough device is built, and the old one destroyed, outside the `host::State` lock; only the swap happens under it. (KM-2.)
 
 - [ ] **nioxd: reload tests** — nioxd has no tests, and the in-place
   reload (`Running::apply` in `nioxd/src/km/mod.rs`) is the riskiest of
