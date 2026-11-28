@@ -866,6 +866,9 @@ fn make_player(
             *pw::keys::NODE_NAME => format!("niox_from_{peer}"),
             *pw::keys::NODE_DESCRIPTION => format!("niox: {peer}"),
             *pw::keys::APP_NAME => "niox",
+            // With no output to link to, WirePlumber leaves the stream
+            // waiting for one instead of failing it.
+            "node.linger" => "true",
         },
     )?;
     let playback = Playback {
@@ -878,8 +881,10 @@ fn make_player(
     let listener = stream
         .add_local_listener_with_user_data(playback)
         .state_changed({
-            let peer = peer.clone();
+            let (peer, streams, receiver) =
+                (peer.clone(), Arc::clone(&streams), Arc::clone(&receiver));
             move |_, _, old, new| {
+                streams.set_output(&peer, &receiver, matches!(new, StreamState::Streaming));
                 if let StreamState::Error(e) = &new {
                     warn!(peer, "player: {e}");
                 } else {

@@ -106,16 +106,7 @@ came from is named in parentheses.
 
 - [x] **Audio: a PipeWire restart loses the default output to put back** — what the niox sink replaced is carried across PipeWire connections in `run`; a claim that finds the key naming the niox sink puts back the carried value, anything else is the user's newer choice. (AU-1.)
 
-- [ ] **Audio: a host with no output remakes its player every few
-  seconds** (unverified) — with no sink at all, a player's stream never
-  links, its decoder never connects, the idle check removes it after
-  5s, and the client's next body makes a new one, logging two `info`
-  lines each round. Have the idle check tell a player that never
-  reached `Streaming` from one whose sender went quiet; log the first
-  once at `warn` and back off (say 30s) or wait for a sink to appear.
-  (AU-2, low.)
-  *Verification*: on a host VM with its sound card removed, a sending
-  client logs one warning, not a stream of info lines.
+- [x] **Audio: a host with no output remakes its player every few seconds** — a player waits for an output (`node.linger`) instead of being removed as idle, dropping audio until linked and warning once. (AU-2.)
 
 - [ ] **Transport: replies follow an old datagram's source** — the route
   moves to the source of any authenticated datagram, even one reordered

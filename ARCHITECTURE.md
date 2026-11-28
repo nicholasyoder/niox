@@ -471,8 +471,13 @@ user session.
       receiver and a playback stream ("niox: <client>") into the default
       output, which PipeWire mixes with everything else. A player whose
       client has sent nothing for 5s is removed, so an idle client
-      doesn't keep the host's output awake. A new latency target remakes
-      the players.
+      doesn't keep the host's output awake. With no output at all (no
+      sound card, and no pipewire-pulse to add its "Dummy Output"), the
+      player waits for one instead (`node.linger`, so WirePlumber doesn't
+      fail the stream), dropping the client's audio until it's linked
+      and logging one warning after 5s; it isn't idle while it waits, so
+      the client's audio doesn't remake it every few seconds. A new
+      latency target remakes the players.
     - *Mixing and focus-follow.* Each client has its own player, so
       PipeWire mixes them; niox's part is a gain per client, 1 or 0. In
       `always-mix` every client plays. In `follow-focus` the plan mutes

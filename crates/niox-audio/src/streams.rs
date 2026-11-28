@@ -33,7 +33,8 @@ const PACKET_LENGTH: Duration = Duration::from_millis(5);
 pub(crate) const CAPTURE_GAP: Duration = Duration::from_millis(100);
 
 /// Idle checks (one a second) a receiver may go with no sender before its
-/// player is removed.
+/// player is removed, and a player may wait for an output before that's
+/// logged.
 pub(crate) const IDLE_CHECKS: u32 = 5;
 
 /// Idle checks with a sender connected before its latency is logged.
@@ -80,10 +81,17 @@ pub(crate) enum Delivery {
 
 struct Playing {
     receiver: Arc<Receiver>,
+    /// Whether the player is streaming into an output. Until it is, its
+    /// decoder isn't read, so bodies for it are dropped and it isn't
+    /// counted idle: with no output to play on, it waits for one rather
+    /// than being remade by the client's next body every few seconds.
+    output: bool,
     /// Consecutive idle checks with no sender connected.
     idle: u32,
     /// Consecutive idle checks with a sender connected.
     connected: u32,
+    /// Consecutive idle checks waiting for an output.
+    waiting: u32,
 }
 
 pub(crate) struct Streams {
@@ -210,9 +218,11 @@ impl Streams {
         } else {
             let receiver = lock(&self.receivers)
                 .get(peer)
-                .map(|p| Arc::clone(&p.receiver));
+                .map(|p| p.output.then(|| Arc::clone(&p.receiver)));
             match receiver {
-                Some(receiver) => receiver.receive(body),
+                Some(Some(receiver)) => receiver.receive(body),
+                // A player waiting for an output.
+                Some(None) => return Delivery::Dropped,
                 None => {
                     // Decided under the plan lock, which `add_receiver`
                     // holds while it makes the receiver and clears the
@@ -261,8 +271,10 @@ impl Streams {
             peer.to_owned(),
             Playing {
                 receiver: Arc::clone(&receiver),
+                output: false,
                 idle: 0,
                 connected: 0,
+                waiting: 0,
             },
         );
         lock(&self.wanted).remove(peer);
@@ -276,6 +288,17 @@ impl Streams {
             .is_some_and(|p| Arc::ptr_eq(&p.receiver, receiver))
     }
 
+    /// Records whether `receiver`, if it's still `peer`'s, is streaming
+    /// into an output.
+    pub(crate) fn set_output(&self, peer: &str, receiver: &Arc<Receiver>, output: bool) {
+        if let Some(playing) = lock(&self.receivers)
+            .get_mut(peer)
+            .filter(|p| Arc::ptr_eq(&p.receiver, receiver))
+        {
+            playing.output = output;
+        }
+    }
+
     /// Forgets every receiver (their players are gone), so the next body
     /// from each client asks for a new one.
     pub(crate) fn clear_receivers(&self) {
@@ -285,10 +308,25 @@ impl Streams {
 
     /// Removes the receivers that have had no sender for [`IDLE_CHECKS`]
     /// calls in a row, returning their clients. Called once a second.
+    /// Players waiting for an output stay, with a warning once they've
+    /// waited [`IDLE_CHECKS`] calls.
     pub(crate) fn idle_check(&self) -> Vec<String> {
         let mut receivers = lock(&self.receivers);
         let mut gone = Vec::new();
         for (peer, playing) in receivers.iter_mut() {
+            if !playing.output {
+                playing.idle = 0;
+                playing.connected = 0;
+                playing.waiting += 1;
+                if playing.waiting == IDLE_CHECKS {
+                    warn!(
+                        peer,
+                        "no audio output to play a client's audio on; waiting for one"
+                    );
+                }
+                continue;
+            }
+            playing.waiting = 0;
             if let Some(latency) = playing.receiver.connection() {
                 playing.idle = 0;
                 playing.connected += 1;
@@ -515,7 +553,7 @@ mod tests {
             for (peer, body) in from_client.try_iter() {
                 if host.deliver(&peer, &body) == Delivery::Want {
                     wants += 1;
-                    receiver = host.add_receiver(&peer).unwrap();
+                    receiver = streaming(&host, &peer);
                 }
             }
             if let Some(receiver) = &receiver {
@@ -574,15 +612,52 @@ mod tests {
         assert_eq!(host.set_plan(plan), vec!["client".to_owned()]);
     }
 
+    /// A receiver for `peer` whose player is streaming into an output.
+    fn streaming(host: &Streams, peer: &str) -> Option<Arc<Receiver>> {
+        let receiver = host.add_receiver(peer).unwrap()?;
+        host.set_output(peer, &receiver, true);
+        Some(receiver)
+    }
+
     #[test]
     fn idle_receivers_are_removed() {
         let (_client, host, _) = pair();
-        host.add_receiver("client").unwrap().unwrap();
+        streaming(&host, "client").unwrap();
         for _ in 1..IDLE_CHECKS {
             assert!(host.idle_check().is_empty());
         }
         assert_eq!(host.idle_check(), vec!["client".to_owned()]);
         assert!(host.idle_check().is_empty());
+    }
+
+    /// With no output to play on, a player waits for one: it isn't
+    /// removed as idle, so the client's bodies don't remake it, and they're
+    /// dropped until it streams.
+    #[test]
+    fn a_player_waits_for_an_output() {
+        let (client, host, from_client) = pair();
+        client.capture(&tone(0));
+        let (_, body) = from_client.try_iter().next().unwrap();
+        assert_eq!(host.deliver("client", &body), Delivery::Want);
+        let receiver = host.add_receiver("client").unwrap().unwrap();
+        for _ in 0..3 * IDLE_CHECKS {
+            assert_eq!(host.deliver("client", &body), Delivery::Dropped);
+            assert!(host.idle_check().is_empty());
+        }
+        assert!(host.is_current("client", &receiver));
+        // An output appears: bodies go through, and with no sender it's
+        // idle as usual.
+        host.set_output("client", &receiver, true);
+        assert_eq!(host.deliver("client", &body), Delivery::Delivered);
+        for _ in 1..IDLE_CHECKS {
+            assert!(host.idle_check().is_empty());
+        }
+        assert_eq!(host.idle_check(), vec!["client".to_owned()]);
+        // A receiver that's been replaced isn't changed.
+        let other = host.add_receiver("client").unwrap().unwrap();
+        host.set_output("client", &receiver, true);
+        assert_eq!(host.deliver("client", &body), Delivery::Dropped);
+        assert!(host.is_current("client", &other));
     }
 
     /// Bodies keep arriving (on the channel reader's thread) while the
@@ -616,7 +691,7 @@ mod tests {
             while delivered.load(Ordering::Relaxed) < 10 {
                 std::thread::yield_now();
             }
-            host.add_receiver("client").unwrap().unwrap();
+            streaming(&host, "client").unwrap();
             stop.store(true, Ordering::Relaxed);
             reader.join().unwrap();
             // Nothing played, so no sender ever connects.
@@ -645,7 +720,7 @@ mod tests {
                 chunk += 1;
                 for (peer, body) in from_client.try_iter() {
                     if host.deliver(&peer, &body) == Delivery::Want {
-                        receiver = host.add_receiver(&peer).unwrap();
+                        receiver = streaming(&host, &peer);
                     }
                 }
                 if let Some(receiver) = &receiver {
@@ -749,7 +824,7 @@ mod tests {
                 b.capture_at(&tone(chunk), at);
                 for (peer, body) in from_clients.try_iter() {
                     if host.deliver(&peer, &body) == Delivery::Want {
-                        let receiver = host.add_receiver(&peer).unwrap().unwrap();
+                        let receiver = streaming(&host, &peer).unwrap();
                         let fader = Fader::new(host.gain(&peer));
                         players.insert(peer, (receiver, fader));
                     }
@@ -791,7 +866,7 @@ mod tests {
             client.capture_at(&tone(chunk), at);
             for (peer, body) in from_client.try_iter() {
                 if host.deliver(&peer, &body) == Delivery::Want {
-                    receiver = host.add_receiver(&peer).unwrap();
+                    receiver = streaming(&host, &peer);
                 }
             }
             if let Some(receiver) = &receiver {
