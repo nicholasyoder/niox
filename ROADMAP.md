@@ -102,24 +102,7 @@ came from is named in parentheses.
 
 - [x] **Measure KM latency under CPU load** — measured on the VMs (`tools/testvm/km-latency.sh`, 2×3000 frames per case): under `stress-ng --cpu $(nproc)` the stock unit keeps p50 under 120µs and p99 under 0.75ms, with a worst frame of 2.2ms; `Nice=-10` changes nothing consistently; `CPUSchedulingPolicy=fifo` cuts p99 to about 0.13ms and the worst to 1ms, too little to be felt for giving up `RestrictRealtime=yes`, so the unit is unchanged. (KM-3, low.)
 
-- [ ] **Transport: rekeying** — a session lives as long as the link,
-  possibly weeks, so one session key read from memory decrypts
-  everything recorded since it began (keystrokes included). WireGuard
-  rekeys every 2 minutes. The initiator of the current session
-  re-handshakes after a set age while up; the new session replaces the
-  old silently, the old one keeps receiving until the first datagram
-  arrives on the new one (or a short grace period), and `Down`/`Up` are
-  reported only for a handshake started while down or from a restarted
-  peer, so KM doesn't treat a rekey as a restart. (TR-2.) Fold in
-  TR-3 while in that code: answering an init gives up this side's own
-  pending handshake and waits out `dead_after` (3.5s), so a replayed
-  init while down (any recorded one passes after this side restarts)
-  delays reconnecting. While down, keep `pending` and take whichever
-  handshake completes first, or at least push `retry_at` out by a short
-  confirm timeout.
-  *Verification*: with a short rekey age, the VMs rekey repeatedly with
-  no KM release or caps resend and no lost frames, and a replayed init
-  while down doesn't delay reconnecting.
+- [x] **Transport: rekeying** — the session's initiator re-handshakes after `Timers::rekey_after` (2 minutes); inits name the session they replace and responses say whether the responder still had it (`Session::continues`), so a rekey swaps sessions with no `Down`/`Up` while the old one receives until 500ms after the peer is heard on the new; while down, answering an init keeps this side's own pending handshake and the first to complete wins; `PROTOCOL_VERSION` 4 (prologue v4). (TR-2, TR-3.)
 
 - [ ] **Audio: a PipeWire restart loses the default output to put
   back** — what the niox sink replaced lives in a `DefaultSink` made

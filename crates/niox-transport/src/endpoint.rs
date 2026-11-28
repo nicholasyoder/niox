@@ -33,6 +33,20 @@
 //!   side's existing session is replaced once the new one is confirmed,
 //!   reported as [`Event::Down`] followed by [`Event::Up`], since the
 //!   peer's own state is gone.
+//! - The side that initiated a session rekeys it after
+//!   [`Timers::rekey_after`]: it sends a fresh init (retrying with backoff
+//!   while up) that names the session it replaces. If the responder still
+//!   has that session, it says so in its response, and each side swaps the
+//!   new session in silently: no [`Event::Down`] or [`Event::Up`], since
+//!   neither side lost anything. The initiator switches when the response
+//!   verifies, the responder when the first datagram arrives on the new
+//!   session, and each keeps receiving on the old one until a short grace
+//!   period after the peer is first heard on the new one. A handshake
+//!   naming a session the other side no longer has (it restarted) is a
+//!   fresh one, reported as `Down` then `Up` as above.
+//! - While down, answering the peer's init doesn't give up this side's
+//!   own: whichever handshake completes first is taken, so a replayed init
+//!   (which never confirms) doesn't hold up reconnecting.
 //!
 //! # Addresses
 //!
@@ -121,6 +135,10 @@ pub struct Timers {
     pub retry_max: Duration,
     /// Retransmit the same init for this long, then start a fresh one.
     pub init_lifetime: Duration,
+    /// The side that initiated a session replaces it with a new handshake
+    /// once it's this old, so no one session key protects more than this
+    /// much traffic.
+    pub rekey_after: Duration,
     /// How often to re-resolve a peer configured by hostname.
     pub resolve_interval: Duration,
 }
@@ -133,6 +151,7 @@ impl Default for Timers {
             retry_initial: Duration::from_millis(250),
             retry_max: Duration::from_secs(2),
             init_lifetime: Duration::from_secs(15),
+            rekey_after: Duration::from_secs(120),
             resolve_interval: Duration::from_secs(30),
         }
     }
@@ -171,6 +190,7 @@ impl EndpointConfig {
 pub enum Event<'a> {
     /// A new session with the peer is established. Anything the peer knew
     /// about this side from an earlier session should be assumed lost.
+    /// (Rekeys, which lose nothing, aren't reported.)
     Up(PeerId),
     /// The session with the peer is gone (it stopped responding, or it is
     /// being replaced by a new one). Always follows an `Up`.

@@ -24,6 +24,7 @@ const TIMERS: Timers = Timers {
     retry_initial: Duration::from_millis(20),
     retry_max: Duration::from_millis(100),
     init_lifetime: Duration::from_secs(1),
+    rekey_after: Duration::from_secs(3600),
     resolve_interval: Duration::from_secs(1),
 };
 
@@ -94,7 +95,11 @@ impl Node {
     /// Starts an endpoint on this node's socket. Only one may run at a
     /// time.
     fn start(&self, peers: Vec<PeerSpec>) -> (Endpoint, Receiver<Ev>) {
-        start(self.socket(), &self.key, peers)
+        self.start_with(TIMERS, peers)
+    }
+
+    fn start_with(&self, timers: Timers, peers: Vec<PeerSpec>) -> (Endpoint, Receiver<Ev>) {
+        start(self.socket(), &self.key, timers, peers)
     }
 }
 
@@ -106,12 +111,17 @@ fn spec(name: &str, public_key: PublicKey, addr: SocketAddr) -> PeerSpec {
     }
 }
 
-fn start(socket: UdpSocket, key: &PrivateKey, peers: Vec<PeerSpec>) -> (Endpoint, Receiver<Ev>) {
+fn start(
+    socket: UdpSocket,
+    key: &PrivateKey,
+    timers: Timers,
+    peers: Vec<PeerSpec>,
+) -> (Endpoint, Receiver<Ev>) {
     let (tx, rx) = mpsc::channel();
     let config = EndpointConfig {
         private_key: key.clone(),
         peers,
-        timers: TIMERS,
+        timers,
     };
     let endpoint = Endpoint::start(socket, config, move |_, event| {
         let ev = match event {
@@ -370,14 +380,24 @@ impl Drop for Relay {
 /// address for the other. A has the lower public key, so it wins the
 /// simultaneous-handshake tie-break.
 fn relayed(filter: impl FnMut(Dir, &[u8]) -> bool + Send + 'static) -> (Relay, Running, Running) {
+    let (relay, a, b, ea, eb) = relayed_nodes(TIMERS, filter);
+    drop((a, b));
+    (relay, ea, eb)
+}
+
+/// [`relayed`] with other timers, also returning the nodes (A, then B).
+fn relayed_nodes(
+    timers: Timers,
+    filter: impl FnMut(Dir, &[u8]) -> bool + Send + 'static,
+) -> (Relay, Node, Node, Running, Running) {
     let (mut a, mut b) = (Node::new(), Node::new());
     if a.public().as_bytes() > b.public().as_bytes() {
         std::mem::swap(&mut a, &mut b);
     }
     let relay = Relay::new(a.addr(), b.addr(), filter);
-    let ea = a.start(vec![spec("b", b.public(), relay.a_side)]);
-    let eb = b.start(vec![spec("a", a.public(), relay.b_side)]);
-    (relay, ea, eb)
+    let ea = a.start_with(timers, vec![spec("b", b.public(), relay.a_side)]);
+    let eb = b.start_with(timers, vec![spec("a", a.public(), relay.b_side)]);
+    (relay, a, b, ea, eb)
 }
 
 #[test]
@@ -433,7 +453,11 @@ fn lost_response_is_answered_from_cache() {
     let inits = relay.forwarded(Dir::AToB, 1);
     assert!(inits.len() >= 2, "{} inits", inits.len());
     assert!(inits.iter().all(|i| *i == inits[0]));
-    assert_eq!(relay.forwarded(Dir::BToA, 2).len(), 1);
+    // (More than once if A, on a loaded machine, retransmitted again
+    // before the first cached copy arrived: still the same response.)
+    let responses = relay.forwarded(Dir::BToA, 2);
+    assert!(!responses.is_empty());
+    assert!(responses.iter().all(|r| *r == responses[0]));
     round_trip(&ea, pb, &rb, pa, b"after retransmit");
 }
 
@@ -456,6 +480,153 @@ fn lost_confirmation_is_recovered_by_later_traffic() {
     round_trip(&eb, pa, &ra, pb, b"confirmed");
 }
 
+/// Sends numbered KM datagrams from `from` to `peer` every millisecond for
+/// `dur`, returning how many it sent.
+fn stream(from: Endpoint, peer: PeerId, dur: Duration) -> JoinHandle<(Endpoint, u32)> {
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + dur;
+        let mut sent = 0u32;
+        while Instant::now() < deadline {
+            from.send(peer, Subsystem::Km, &sent.to_be_bytes()).unwrap();
+            sent += 1;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (from, sent)
+    })
+}
+
+/// Collects the numbered datagrams [`stream`] sends, failing on any up or
+/// down event, until `count` have arrived.
+fn collect(rx: &Receiver<Ev>, count: u32) -> Vec<u32> {
+    let mut got = Vec::new();
+    while got.len() < count as usize {
+        match rx.recv_timeout(WAIT) {
+            Ok(Ev::Data(_, Subsystem::Km, b)) => {
+                got.push(u32::from_be_bytes(b.try_into().unwrap()));
+            }
+            Ok(other) => panic!("during rekeys: {other:?}"),
+            Err(e) => panic!("{} of {count} arrived: {e}", got.len()),
+        }
+    }
+    got
+}
+
+#[test]
+fn sessions_rekey_silently_without_losing_data() {
+    let timers = Timers {
+        rekey_after: Duration::from_millis(100),
+        ..TIMERS
+    };
+    let (relay, _a, _b, (ea, ra), (eb, rb)) = relayed_nodes(timers, |_, _| true);
+    let (pb, pa) = (ea.peer_id("b").unwrap(), eb.peer_id("a").unwrap());
+    expect(&ra, &Ev::Up(pb));
+    expect(&rb, &Ev::Up(pa));
+    let inits_before = relay.forwarded(Dir::AToB, 1).len() + relay.forwarded(Dir::BToA, 1).len();
+
+    // Traffic both ways across many rekeys: every datagram arrives, and
+    // neither side sees the peer go down or come up.
+    let dur = Duration::from_millis(1200);
+    let (to_b, to_a) = (stream(ea, pb, dur), stream(eb, pa, dur));
+    let (ea, sent_to_b) = to_b.join().unwrap();
+    let (eb, sent_to_a) = to_a.join().unwrap();
+    let mut got_b = collect(&rb, sent_to_b);
+    let mut got_a = collect(&ra, sent_to_a);
+    got_b.sort_unstable();
+    got_a.sort_unstable();
+    assert_eq!(got_b, (0..sent_to_b).collect::<Vec<_>>());
+    assert_eq!(got_a, (0..sent_to_a).collect::<Vec<_>>());
+    expect_quiet(&ra, TIMERS.dead_after);
+    expect_quiet(&rb, Duration::ZERO);
+
+    // It did rekey, each time with a fresh init from the same side (the
+    // session's initiator).
+    let (a_inits, b_inits) = (
+        relay.forwarded(Dir::AToB, 1).len(),
+        relay.forwarded(Dir::BToA, 1).len(),
+    );
+    assert!(
+        a_inits + b_inits >= inits_before + 8,
+        "{a_inits} + {b_inits} inits"
+    );
+    assert!(ea.is_up(pb) && eb.is_up(pa));
+    round_trip(&ea, pb, &rb, pa, b"after rekeys");
+    round_trip(&eb, pa, &ra, pb, b"after rekeys");
+}
+
+#[test]
+fn a_rekey_reaching_a_restarted_peer_is_reported() {
+    // B's own inits never arrive, so only A's rekey can tell it that B
+    // restarted (before A times B out).
+    let timers = Timers {
+        rekey_after: Duration::from_millis(50),
+        dead_after: Duration::from_secs(2),
+        ..TIMERS
+    };
+    let (relay, a, b, (ea, ra), (eb, rb)) =
+        relayed_nodes(timers, |dir, d| !(dir == Dir::BToA && d[1] == 1));
+    let (pb, pa) = (ea.peer_id("b").unwrap(), eb.peer_id("a").unwrap());
+    expect(&ra, &Ev::Up(pb));
+    expect(&rb, &Ev::Up(pa));
+
+    drop((eb, rb));
+    let restarted = Instant::now();
+    let (eb, rb) = b.start_with(timers, vec![spec("a", a.public(), relay.b_side)]);
+    expect(&rb, &Ev::Up(pa));
+    expect(&ra, &Ev::Down(pb));
+    expect(&ra, &Ev::Up(pb));
+    assert!(
+        restarted.elapsed() < timers.dead_after,
+        "{:?}",
+        restarted.elapsed()
+    );
+    round_trip(&eb, pa, &ra, pb, b"b restarted");
+}
+
+#[test]
+fn a_replayed_init_while_down_does_not_delay_reconnecting() {
+    // A's inits never arrive, so B's own handshake is the only way up. (B
+    // loses the tie-break, so it answers any init at once.)
+    let timers = Timers {
+        dead_after: Duration::from_secs(2),
+        ..TIMERS
+    };
+    let (relay, a, b, (ea, ra), (eb, rb)) =
+        relayed_nodes(timers, |dir, d| !(dir == Dir::AToB && d[1] == 1));
+    let (pb, pa) = (ea.peer_id("b").unwrap(), eb.peer_id("a").unwrap());
+    expect(&ra, &Ev::Up(pb));
+    expect(&rb, &Ev::Up(pa));
+
+    // B restarts while cut off from A, and gets a genuine init from A
+    // that an attacker recorded: having restarted, B can't tell it from a
+    // new one, and answers it.
+    relay.blocked.store(true, Ordering::Relaxed);
+    drop((eb, rb));
+    let recorded = initiate(&a.key, &a.to(&b), 1, Timestamp::now(), None).unwrap();
+    let (eb, rb) = b.start_with(timers, vec![spec("a", a.public(), relay.b_side)]);
+    let attacker = UdpSocket::bind("127.0.0.1:0").unwrap();
+    attacker
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    attacker.send_to(recorded.datagram(), b.addr()).unwrap();
+    let mut buf = [0; 2048];
+    let len = attacker.recv(&mut buf).unwrap();
+    assert_eq!(buf[1], 2, "B didn't answer the replay ({len} bytes)");
+
+    // Once A is reachable, B's own handshake (which it kept) gets through
+    // at its next retry, not after waiting out the replayed one.
+    relay.blocked.store(false, Ordering::Relaxed);
+    let healed = Instant::now();
+    expect(&rb, &Ev::Up(pa));
+    assert!(
+        healed.elapsed() < timers.retry_max * 3,
+        "{:?}",
+        healed.elapsed()
+    );
+    expect(&ra, &Ev::Down(pb));
+    expect(&ra, &Ev::Up(pb));
+    round_trip(&eb, pa, &ra, pb, b"reconnected");
+}
+
 #[test]
 fn strangers_get_no_reply() {
     let (a, b, stranger) = (Node::new(), Node::new(), Node::new());
@@ -471,7 +642,7 @@ fn strangers_get_no_reply() {
     probe
         .set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
-    let init = initiate(&stranger.key, &stranger.to(&a), 1, Timestamp::now()).unwrap();
+    let init = initiate(&stranger.key, &stranger.to(&a), 1, Timestamp::now(), None).unwrap();
     let mut data = vec![PROTOCOL_VERSION, 3, 0, 0];
     data.extend_from_slice(&[0xEE; 40]);
     for d in [
@@ -505,7 +676,7 @@ fn a_flood_of_forged_inits_leaves_peers_up() {
     // them), each different, and a valid one from C's key that A must
     // still answer within the rate limit.
     let probe = c.socket();
-    let mut forged = initiate(&c.key, &c.to(&a), 1, Timestamp::now())
+    let mut forged = initiate(&c.key, &c.to(&a), 1, Timestamp::now(), None)
         .unwrap()
         .datagram()
         .to_vec();

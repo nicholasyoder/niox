@@ -48,11 +48,11 @@
 //! zero. No datagram exceeds [`MAX_DATAGRAM`] bytes (the IPv6 minimum MTU,
 //! so nothing is ever fragmented).
 //!
-//! | type         | layout after the prefix                                              | size |
-//! |--------------|----------------------------------------------------------------------|------|
-//! | 1 init       | ephemeral (32), sealed { sender index (4), timestamp (8) }, MAC (16) | 80   |
-//! | 2 response   | receiver index (4), ephemeral (32), sealed { sender index (4) }      | 60   |
-//! | 3 data       | receiver index (4), counter (8), sealed { subsystem (1), body }      | ≥ 32 |
+//! | type         | layout after the prefix                                                            | size |
+//! |--------------|------------------------------------------------------------------------------------|------|
+//! | 1 init       | ephemeral (32), sealed { sender index (4), timestamp (8), replaces (4) }, MAC (16) | 84   |
+//! | 2 response   | receiver index (4), ephemeral (32), sealed { sender index (4), continues (1) }     | 61   |
+//! | 3 data       | receiver index (4), counter (8), sealed { subsystem (1), body }                    | ≥ 32 |
 //!
 //! "sealed" includes the 16-byte Poly1305 tag. The init's MAC is a keyed
 //! BLAKE2s over everything before it. The cleartext header fields

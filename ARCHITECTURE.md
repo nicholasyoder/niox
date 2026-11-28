@@ -266,6 +266,18 @@ user session.
   without waiting for it to time out. The responder treats a new session
   as unconfirmed until the first authenticated datagram arrives on it.
   If both sides initiate at once, the lower public key's init wins.
+  While down, answering the peer's init doesn't abandon this side's own
+  handshake; whichever completes first is taken, so a replayed init
+  (which never confirms) doesn't delay reconnecting. Sessions rekey
+  every 2 minutes, as in WireGuard, so one session key read from memory
+  only decrypts that much recorded traffic: the session's initiator
+  sends an init naming the session it replaces, and if the responder
+  still has it, the response says so and both sides swap the new session
+  in without reporting the peer down and up (KM sees nothing). The old
+  session keeps receiving until shortly after the peer is first heard on
+  the new one. A handshake naming a session the other side no longer
+  has is from (or to) a restarted peer, and is reported as down then
+  up.
   Replies follow a peer's last authenticated source address, so a peer
   whose IP changed keeps working. Subsystems get per-peer up/down events.
   Peers can be added, removed, and updated (name, address) while the

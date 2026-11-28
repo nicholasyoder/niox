@@ -54,6 +54,7 @@ pub struct Session {
     remote_index: u32,
     next_counter: AtomicU64,
     window: Mutex<ReplayWindow>,
+    continues: bool,
 }
 
 impl Session {
@@ -61,6 +62,7 @@ impl Session {
         state: HandshakeState,
         local_index: u32,
         remote_index: u32,
+        continues: bool,
     ) -> Result<Self, Error> {
         Ok(Self {
             transport: state.into_stateless_transport_mode()?,
@@ -68,6 +70,7 @@ impl Session {
             remote_index,
             next_counter: AtomicU64::new(0),
             window: Mutex::new(ReplayWindow::default()),
+            continues,
         })
     }
 
@@ -79,6 +82,14 @@ impl Session {
     /// The index this session puts on datagrams to the peer.
     pub fn remote_index(&self) -> u32 {
         self.remote_index
+    }
+
+    /// Whether this session is a rekey of one both sides still had: the
+    /// init named it as the session to replace, and the responder still
+    /// had it. Neither side lost any state, so the new session carries on
+    /// where the old one left off.
+    pub fn continues(&self) -> bool {
+        self.continues
     }
 
     /// Whether this side sent the handshake init.
@@ -191,8 +202,8 @@ mod tests {
         let b = PrivateKey::generate().unwrap();
         let a_to_b = PeerKey::new(&a, b.public_key());
         let b_from_a = PeerKey::new(&b, a.public_key());
-        let mut init = initiate(&a, &a_to_b, 1, Timestamp::now()).unwrap();
-        let resp = respond(&b, &b_from_a, init.datagram(), 2, None).unwrap();
+        let mut init = initiate(&a, &a_to_b, 1, Timestamp::now(), None).unwrap();
+        let resp = respond(&b, &b_from_a, init.datagram(), 2, None, None).unwrap();
         (init.complete(&resp.datagram).unwrap(), resp.session)
     }
 

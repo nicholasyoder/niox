@@ -207,7 +207,7 @@ fn main() -> anyhow::Result<()> {
 enum Link {
     Transport {
         // Kept for its driver thread.
-        _endpoint: Endpoint,
+        _endpoint: Box<Endpoint>,
         handle: Handle,
         peer: PeerId,
     },
@@ -241,7 +241,7 @@ impl Link {
         let (endpoint, peer) = start(socket, config, peer, deliver)?;
         Ok(Self::Transport {
             handle: endpoint.handle(),
-            _endpoint: endpoint,
+            _endpoint: Box::new(endpoint),
             peer,
         })
     }

@@ -13,7 +13,7 @@ use snow::{Builder, HandshakeState};
 use crate::Error;
 use crate::packet::{
     self, Datagram, INDEX_LEN, INIT_LEN, INIT_PAYLOAD_LEN, MAC_LEN, PREFIX_LEN, RESPONSE_LEN,
-    RESPONSE_PAYLOAD_LEN, TYPE_INIT, TYPE_RESPONSE,
+    RESPONSE_PAYLOAD_LEN, TIMESTAMP_LEN, TYPE_INIT, TYPE_RESPONSE,
 };
 use crate::session::Session;
 
@@ -23,7 +23,7 @@ const PATTERN: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
 
 /// Mixed into every handshake hash, so a peer speaking a different
 /// protocol version fails the handshake instead of misreading it.
-const PROLOGUE: &[u8] = b"niox transport v3";
+const PROLOGUE: &[u8] = b"niox transport v4";
 
 /// Hashed with the static-static DH into a [`PeerKey`]'s MAC key.
 const MAC_LABEL: &[u8] = b"niox mac";
@@ -182,6 +182,11 @@ impl fmt::Debug for Initiation {
 /// the response to this init); the caller picks one not already in use.
 /// `timestamp` is normally [`Timestamp::now`].
 ///
+/// `replaces` is, for a rekey, the peer's index for the session this one
+/// is to replace ([`Session::remote_index`]); `None` (or 0) for a fresh
+/// handshake. If the peer still has that session, it says so in its
+/// response, and the new session [`continues`](Session::continues) it.
+///
 /// To retransmit, resend [`Initiation::datagram`] unchanged. Calling
 /// `initiate` again starts a separate handshake with a new ephemeral key.
 pub fn initiate(
@@ -189,12 +194,14 @@ pub fn initiate(
     peer: &PeerKey,
     local_index: u32,
     timestamp: Timestamp,
+    replaces: Option<u32>,
 ) -> Result<Initiation, Error> {
     let mut state = builder(local, &peer.public_key)?.build_initiator()?;
 
     let mut payload = [0; INIT_PAYLOAD_LEN];
     payload[..INDEX_LEN].copy_from_slice(&local_index.to_be_bytes());
-    payload[INDEX_LEN..].copy_from_slice(&timestamp.0.to_be_bytes());
+    payload[INDEX_LEN..INDEX_LEN + TIMESTAMP_LEN].copy_from_slice(&timestamp.0.to_be_bytes());
+    payload[INDEX_LEN + TIMESTAMP_LEN..].copy_from_slice(&replaces.unwrap_or(0).to_be_bytes());
 
     let mut datagram = [0; INIT_LEN];
     packet::write_prefix(&mut datagram, TYPE_INIT);
@@ -245,9 +252,14 @@ impl Initiation {
             return Err(Error::Malformed("wrong handshake response payload length"));
         }
         let remote_index = packet::read_u32(&payload);
+        let continues = match payload[INDEX_LEN] {
+            0 => false,
+            1 => true,
+            _ => return Err(Error::Malformed("bad handshake response flag")),
+        };
 
         let state = self.state.take().ok_or(Error::AlreadyComplete)?;
-        Session::new(state, self.local_index, remote_index)
+        Session::new(state, self.local_index, remote_index, continues)
     }
 }
 
@@ -267,7 +279,12 @@ pub struct Responded {
 ///
 /// `newest_seen` is the timestamp of the last init accepted from `peer`
 /// (`None` if there wasn't one); an init that isn't newer is rejected as a
-/// replay. The init's MAC is checked first, before any DH: an init that
+/// replay. `current` is this side's index for its current session with
+/// `peer`, if any: an init that names it as the session it replaces is a
+/// rekey, and the response tells the initiator the new session
+/// [`continues`](Session::continues) the old one. Any other init (from a
+/// restarted peer, or naming a session this side no longer has) starts
+/// afresh. The init's MAC is checked first, before any DH: an init that
 /// doesn't carry this peer pair's MAC (from any other peer, or to any
 /// other key, or forged) fails with [`Error::Mac`]. One that does but
 /// still doesn't decrypt fails with [`Error::Auth`].
@@ -280,6 +297,7 @@ pub fn respond(
     init: &[u8],
     local_index: u32,
     newest_seen: Option<Timestamp>,
+    current: Option<u32>,
 ) -> Result<Responded, Error> {
     if packet::classify(init)? != Datagram::Init {
         return Err(Error::UnexpectedType {
@@ -298,6 +316,8 @@ pub fn respond(
     }
     let remote_index = packet::read_u32(&payload);
     let timestamp = Timestamp(packet::read_u64(&payload[INDEX_LEN..]));
+    let replaces = packet::read_u32(&payload[INDEX_LEN + TIMESTAMP_LEN..]);
+    let continues = replaces != 0 && current == Some(replaces);
     if let Some(newest) = newest_seen
         && timestamp <= newest
     {
@@ -310,15 +330,15 @@ pub fn respond(
     let mut datagram = [0; RESPONSE_LEN];
     packet::write_prefix(&mut datagram, TYPE_RESPONSE);
     datagram[PREFIX_LEN..PREFIX_LEN + INDEX_LEN].copy_from_slice(&remote_index.to_be_bytes());
-    let written = state.write_message(
-        &local_index.to_be_bytes(),
-        &mut datagram[PREFIX_LEN + INDEX_LEN..],
-    )?;
+    let mut payload = [0; RESPONSE_PAYLOAD_LEN];
+    payload[..INDEX_LEN].copy_from_slice(&local_index.to_be_bytes());
+    payload[INDEX_LEN] = u8::from(continues);
+    let written = state.write_message(&payload, &mut datagram[PREFIX_LEN + INDEX_LEN..])?;
     debug_assert_eq!(PREFIX_LEN + INDEX_LEN + written, RESPONSE_LEN);
 
     Ok(Responded {
         datagram,
-        session: Session::new(state, local_index, remote_index)?,
+        session: Session::new(state, local_index, remote_index, continues)?,
         timestamp,
     })
 }
@@ -355,7 +375,9 @@ mod tests {
             PeerKey::new(&a, b.public_key()),
             PeerKey::new(&b, a.public_key()),
         );
-        let genuine = initiate(&a, &a_to_b, 1, Timestamp::now()).unwrap().datagram;
+        let genuine = initiate(&a, &a_to_b, 1, Timestamp::now(), None)
+            .unwrap()
+            .datagram;
 
         // Forged: random bytes behind a valid prefix; a genuine init with
         // its MAC changed; one from C, who knows A's public key but isn't
@@ -365,21 +387,27 @@ mod tests {
         packet::write_prefix(&mut random, TYPE_INIT);
         let mut bad_mac = genuine;
         bad_mac[INIT_LEN - 1] ^= 1;
-        let c_to_b = initiate(&c, &PeerKey::new(&c, b.public_key()), 1, Timestamp::now())
-            .unwrap()
-            .datagram;
+        let c_to_b = initiate(
+            &c,
+            &PeerKey::new(&c, b.public_key()),
+            1,
+            Timestamp::now(),
+            None,
+        )
+        .unwrap()
+        .datagram;
         let c_from_a = PeerKey::new(&c, a.public_key());
 
         let before = states_built();
         for init in [&random, &bad_mac, &c_to_b] {
             assert!(!b_from_a.init_mac_matches(init));
             assert!(matches!(
-                respond(&b, &b_from_a, init, 2, None),
+                respond(&b, &b_from_a, init, 2, None, None),
                 Err(Error::Mac)
             ));
         }
         assert!(matches!(
-            respond(&c, &c_from_a, &genuine, 2, None),
+            respond(&c, &c_from_a, &genuine, 2, None, None),
             Err(Error::Mac)
         ));
         assert_eq!(states_built(), before, "a forged init reached a DH");
@@ -387,7 +415,7 @@ mod tests {
         // The genuine init passes the MAC check and only then costs a
         // handshake state.
         assert!(b_from_a.init_mac_matches(&genuine));
-        respond(&b, &b_from_a, &genuine, 2, None).unwrap();
+        respond(&b, &b_from_a, &genuine, 2, None, None).unwrap();
         assert_eq!(states_built(), before + 1);
     }
 
@@ -401,7 +429,9 @@ mod tests {
             PeerKey::new(&a, b.public_key()),
             PeerKey::new(&b, a.public_key()),
         );
-        let init = initiate(&a, &a_to_b, 1, Timestamp::now()).unwrap().datagram;
+        let init = initiate(&a, &a_to_b, 1, Timestamp::now(), None)
+            .unwrap()
+            .datagram;
         assert!(b_from_a.init_mac_matches(&init));
         for i in 0..INIT_LEN {
             let mut t = init;

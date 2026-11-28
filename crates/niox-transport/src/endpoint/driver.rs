@@ -37,6 +37,11 @@ const MAX_INITS_IGNORED: u32 = 3;
 const INIT_RATE: f64 = 20.0;
 const INIT_BURST: f64 = 20.0;
 
+/// How long a session replaced by a rekey keeps receiving after the first
+/// datagram arrives on its successor, for datagrams the peer sent on the
+/// old one just before switching that arrive late.
+const REKEY_GRACE: Duration = Duration::from_millis(500);
+
 /// A source sending another protocol version is warned about at most this
 /// often...
 const VERSION_WARN_EVERY: Duration = Duration::from_secs(3600);
@@ -85,12 +90,14 @@ struct PeerState {
     shared: Arc<SharedPeer>,
     /// The established session, if the peer is up.
     current: Option<Live>,
+    /// The session a rekey replaced, still receiving until it expires.
+    previous: Option<(Arc<Session>, Instant)>,
     /// A session this side created by answering an init, waiting for the
     /// peer's first datagram on it to confirm the handshake completed.
-    unconfirmed: Option<(Arc<Session>, Instant)>,
+    unconfirmed: Option<Unconfirmed>,
     /// This side's outstanding handshake init.
     pending: Option<Pending>,
-    /// When to next (re)send an init while down.
+    /// When to next (re)send an init (while down, or rekeying).
     retry_at: Instant,
     retry_delay: Duration,
     /// The newest init timestamp accepted from this peer.
@@ -117,6 +124,7 @@ impl PeerState {
             key: PeerKey::new(local, spec.public_key),
             shared,
             current: None,
+            previous: None,
             unconfirmed: None,
             pending: None,
             retry_at: now,
@@ -132,11 +140,22 @@ impl PeerState {
 struct Live {
     session: Arc<Session>,
     last_received: Instant,
+    /// When the session was established, for rekeying.
+    established: Instant,
+}
+
+struct Unconfirmed {
+    session: Arc<Session>,
+    created: Instant,
+    /// For a rekey, this side's index for the session it replaces.
+    replaces: Option<u32>,
 }
 
 struct Pending {
     initiation: Initiation,
     created: Instant,
+    /// For a rekey, the session it replaces.
+    replaces: Option<Arc<Session>>,
 }
 
 impl<F> Driver<F>
@@ -349,11 +368,21 @@ where
                 deadline = deadline
                     .min(live.last_received + self.timers.dead_after)
                     .min(last_sent + self.timers.keepalive);
+                if live.session.is_initiator() {
+                    deadline = deadline.min(
+                        state
+                            .retry_at
+                            .max(live.established + self.timers.rekey_after),
+                    );
+                }
             } else {
                 deadline = deadline.min(state.retry_at);
             }
-            if let Some((_, created)) = &state.unconfirmed {
-                deadline = deadline.min(*created + self.timers.dead_after);
+            if let Some(unconfirmed) = &state.unconfirmed {
+                deadline = deadline.min(unconfirmed.created + self.timers.dead_after);
+            }
+            if let Some((_, expires)) = &state.previous {
+                deadline = deadline.min(*expires);
             }
         }
         deadline
@@ -367,10 +396,18 @@ where
             if state
                 .unconfirmed
                 .as_ref()
-                .is_some_and(|(_, created)| now >= *created + self.timers.dead_after)
+                .is_some_and(|u| now >= u.created + self.timers.dead_after)
             {
                 debug!(peer = %state.name, "unconfirmed session expired");
                 state.unconfirmed = None;
+            }
+            if state
+                .previous
+                .as_ref()
+                .is_some_and(|(_, expires)| now >= *expires)
+            {
+                trace!(peer = %state.name, "replaced session expired");
+                state.previous = None;
             }
 
             if let Some(live) = &state.current {
@@ -381,8 +418,14 @@ where
                     continue;
                 }
                 let last_sent = state.shared.last_sent(self.handle.shared.epoch);
+                let rekey = live.session.is_initiator()
+                    && now >= live.established + self.timers.rekey_after
+                    && now >= state.retry_at;
                 if now >= last_sent + self.timers.keepalive {
                     self.send_keepalive(index);
+                }
+                if rekey {
+                    self.send_init(index, now);
                 }
             } else if now >= state.retry_at {
                 self.send_init(index, now);
@@ -447,7 +490,15 @@ where
         let Some(state) = self.state(index) else {
             return;
         };
-        match respond(&self.key, &state.key, init, local_index, state.newest_init) {
+        let current = state.current.as_ref().map(|l| l.session.local_index());
+        match respond(
+            &self.key,
+            &state.key,
+            init,
+            local_index,
+            state.newest_init,
+            current,
+        ) {
             Ok(responded) => self.on_init_accepted(index, init, responded, src, now),
             Err(e) => debug!(peer = %state.name, %src, "dropped handshake init: {e}"),
         }
@@ -462,7 +513,6 @@ where
         now: Instant,
     ) {
         let public_key = self.public_key;
-        let dead_after = self.timers.dead_after;
         let shared = Arc::clone(&self.handle.shared);
         let Some(state) = self.state_mut(index) else {
             return;
@@ -485,18 +535,30 @@ where
             return;
         }
 
-        debug!(peer = %state.name, %src, "answering handshake");
+        let replaces = if responded.session.continues() {
+            debug!(peer = %state.name, %src, "answering rekey");
+            state.current.as_ref().map(|l| l.session.local_index())
+        } else {
+            debug!(peer = %state.name, %src, "answering handshake");
+            None
+        };
         state.newest_init = Some(responded.timestamp);
         let mut init_bytes = [0; INIT_LEN];
         init_bytes.copy_from_slice(init);
         state.answered = Some(Box::new((init_bytes, responded.datagram)));
-        state.unconfirmed = Some((Arc::new(responded.session), now));
-        // The peer drives this handshake; only start our own again if it
-        // never confirms.
-        state.pending = None;
+        state.unconfirmed = Some(Unconfirmed {
+            session: Arc::new(responded.session),
+            created: now,
+            replaces,
+        });
         state.inits_ignored = 0;
-        if state.current.is_none() {
-            state.retry_at = state.retry_at.max(now + dead_after);
+        // While down, keep our own handshake going too, and take whichever
+        // completes first: the init just answered may be a replay (any
+        // recorded one passes once this side has restarted), which never
+        // confirms. While up, the peer drives this handshake (a rekey, or
+        // the peer restarting), and an own rekey in flight is moot.
+        if state.current.is_some() {
+            state.pending = None;
         }
         if let Err(e) = shared.send_to(&responded.datagram, src) {
             debug!(peer = %state.name, %src, "sending handshake response: {e}");
@@ -521,8 +583,13 @@ where
         };
         match pending.initiation.complete(response) {
             Ok(session) => {
+                let continues = session.continues()
+                    && matches!(
+                        (&pending.replaces, &state.current),
+                        (Some(old), Some(live)) if Arc::ptr_eq(old, &live.session)
+                    );
                 state.seen_at = Some(src);
-                self.establish(index, Arc::new(session), now);
+                self.establish(index, Arc::new(session), continues, now);
                 // Confirm the session to the responder right away.
                 self.send_keepalive(index);
             }
@@ -542,16 +609,21 @@ where
             if let Some(live) = &s.current
                 && live.session.local_index() == receiver_index
             {
-                return Some((index, Arc::clone(&live.session), false));
+                return Some((index, Arc::clone(&live.session), Via::Current));
+            }
+            if let Some((session, _)) = &s.previous
+                && session.local_index() == receiver_index
+            {
+                return Some((index, Arc::clone(session), Via::Previous));
             }
             match &s.unconfirmed {
-                Some((session, _)) if session.local_index() == receiver_index => {
-                    Some((index, Arc::clone(session), true))
+                Some(u) if u.session.local_index() == receiver_index => {
+                    Some((index, Arc::clone(&u.session), Via::Unconfirmed))
                 }
                 _ => None,
             }
         });
-        let Some((index, session, confirms)) = found else {
+        let Some((index, session, via)) = found else {
             trace!(%src, "dropped data for unknown session index {receiver_index:#010x}");
             return;
         };
@@ -566,16 +638,29 @@ where
             }
         };
 
-        if confirms && let Some(state) = self.state_mut(index) {
-            state.unconfirmed = None;
+        if via == Via::Unconfirmed
+            && let Some(state) = self.state_mut(index)
+            && let Some(unconfirmed) = state.unconfirmed.take()
+        {
+            let continues = matches!(
+                (unconfirmed.replaces, &state.current),
+                (Some(old), Some(live)) if live.session.local_index() == old
+            );
             state.seen_at = Some(src);
-            self.establish(index, session, now);
+            self.establish(index, session, continues, now);
         }
         let Some(state) = self.state_mut(index) else {
             return;
         };
         if let Some(live) = &mut state.current {
             live.last_received = now;
+        }
+        // The peer has switched to the new session: the old one need only
+        // catch stragglers now.
+        if via != Via::Previous
+            && let Some((_, expires)) = &mut state.previous
+        {
+            *expires = (*expires).min(now + REKEY_GRACE);
         }
         if state.seen_at != Some(src) {
             info!(peer = %state.name, %src, "peer moved to a new address");
@@ -595,33 +680,48 @@ where
         }
     }
 
-    /// Makes `session` the peer's current one and reports it up (after
-    /// reporting the old session down, if there was one).
-    fn establish(&mut self, index: usize, session: Arc<Session>, now: Instant) {
+    /// Makes `session` the peer's current one. A rekey (`continues`, and
+    /// the peer is up) swaps it in silently, keeping the old session to
+    /// receive what the peer sent on it before switching. Otherwise the
+    /// peer is reported up (after reporting the old session down, if there
+    /// was one), since whatever it knew about this side is gone.
+    fn establish(&mut self, index: usize, session: Arc<Session>, continues: bool, now: Instant) {
         let Some(state) = self.state(index) else {
             return;
         };
-        if state.current.is_some() {
+        let rekey = continues && state.current.is_some();
+        if state.current.is_some() && !rekey {
             info!(peer = %state.name, "peer re-handshook");
             self.go_down(index, now);
         }
-        let retry_initial = self.timers.retry_initial;
+        let (retry_initial, dead_after) = (self.timers.retry_initial, self.timers.dead_after);
         let Some(state) = self.state_mut(index) else {
             return;
         };
+        // Whichever handshake completed first wins; the other is moot.
         state.pending = None;
+        state.unconfirmed = None;
         state.inits_ignored = 0;
         state.retry_delay = retry_initial;
+        state.retry_at = now;
         let shared = &state.shared;
         {
             let mut route = lock(&shared.route);
             route.session = Some(Arc::clone(&session));
             route.addr = state.seen_at.or(*lock(&shared.configured));
         }
-        state.current = Some(Live {
+        let old = state.current.replace(Live {
             session,
             last_received: now,
+            established: now,
         });
+        if rekey {
+            // Until the peer is heard on the new session, it may still be
+            // sending on the old one, for as long as it stays alive.
+            state.previous = old.map(|old| (old.session, now + dead_after));
+            debug!(peer = %state.name, "rekeyed");
+            return;
+        }
         shared.up.store(true, Ordering::Relaxed);
         info!(peer = %state.name, addr = ?state.seen_at, "peer up");
         (self.handler)(&self.handle, Event::Up(PeerId::new(index)));
@@ -635,6 +735,7 @@ where
         if state.current.take().is_none() {
             return;
         }
+        state.previous = None;
         state.pending = None;
         state.retry_delay = retry_initial;
         state.retry_at = now;
@@ -677,11 +778,15 @@ where
             let Some(state) = self.state_mut(index) else {
                 return;
             };
-            match initiate(&key, &state.key, local_index, Timestamp::now()) {
+            // While up, this is a rekey of the current session.
+            let replaces = state.current.as_ref().map(|l| Arc::clone(&l.session));
+            let named = replaces.as_ref().map(|s| s.remote_index());
+            match initiate(&key, &state.key, local_index, Timestamp::now(), named) {
                 Ok(initiation) => {
                     state.pending = Some(Pending {
                         initiation,
                         created: now,
+                        replaces,
                     });
                 }
                 Err(e) => warn!(peer = %state.name, "starting handshake: {e}"),
@@ -710,27 +815,40 @@ where
         state.retry_delay = (state.retry_delay * 2).min(retry_max);
     }
 
-    /// A random session index not used by any current, unconfirmed, or
-    /// pending session.
+    /// A random nonzero session index (an init names no replaced session
+    /// with 0) not used by any current, previous, unconfirmed, or pending
+    /// session.
     fn new_index(&self) -> u32 {
         loop {
             let index = random_u32();
-            let in_use = self.live().any(|(_, s)| {
-                s.current
-                    .as_ref()
-                    .is_some_and(|l| l.session.local_index() == index)
-                    || s.unconfirmed
+            let in_use = index == 0
+                || self.live().any(|(_, s)| {
+                    s.current
                         .as_ref()
-                        .is_some_and(|(u, _)| u.local_index() == index)
-                    || s.pending
-                        .as_ref()
-                        .is_some_and(|p| p.initiation.local_index() == index)
-            });
+                        .is_some_and(|l| l.session.local_index() == index)
+                        || s.previous
+                            .as_ref()
+                            .is_some_and(|(p, _)| p.local_index() == index)
+                        || s.unconfirmed
+                            .as_ref()
+                            .is_some_and(|u| u.session.local_index() == index)
+                        || s.pending
+                            .as_ref()
+                            .is_some_and(|p| p.initiation.local_index() == index)
+                });
             if !in_use {
                 return index;
             }
         }
     }
+}
+
+/// Which of a peer's sessions a data datagram arrived on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Via {
+    Current,
+    Previous,
+    Unconfirmed,
 }
 
 /// A token bucket for answering handshake inits: [`INIT_RATE`] a second,

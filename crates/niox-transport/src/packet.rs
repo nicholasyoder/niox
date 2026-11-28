@@ -9,8 +9,9 @@ use crate::Error;
 /// subsystems' bodies (KM's messages, audio's packets), so it's bumped
 /// whenever any of them changes incompatibly: an older nioxd then never
 /// gets a session with a newer one, instead of misreading it. 2: KM
-/// messages name a device class. 3: handshake inits carry a MAC.
-pub const PROTOCOL_VERSION: u8 = 3;
+/// messages name a device class. 3: handshake inits carry a MAC. 4:
+/// handshakes say which session they replace (rekeying).
+pub const PROTOCOL_VERSION: u8 = 4;
 
 /// The largest datagram niox sends or accepts: the IPv6 minimum MTU, so
 /// datagrams are never fragmented.
@@ -31,10 +32,12 @@ pub(crate) const TYPE_INIT: u8 = 1;
 pub(crate) const TYPE_RESPONSE: u8 = 2;
 pub(crate) const TYPE_DATA: u8 = 3;
 
-/// Init plaintext: sender index + timestamp.
-pub(crate) const INIT_PAYLOAD_LEN: usize = INDEX_LEN + TIMESTAMP_LEN;
-/// Response plaintext: sender index.
-pub(crate) const RESPONSE_PAYLOAD_LEN: usize = INDEX_LEN;
+/// Init plaintext: sender index + timestamp + the index of the session
+/// it replaces (0 for none).
+pub(crate) const INIT_PAYLOAD_LEN: usize = INDEX_LEN + TIMESTAMP_LEN + INDEX_LEN;
+/// Response plaintext: sender index + whether it continues the replaced
+/// session (0 or 1).
+pub(crate) const RESPONSE_PAYLOAD_LEN: usize = INDEX_LEN + 1;
 
 /// A handshake init datagram's exact size.
 pub const INIT_LEN: usize = PREFIX_LEN + KEY_LEN + INIT_PAYLOAD_LEN + TAG_LEN + MAC_LEN;
@@ -127,8 +130,8 @@ mod tests {
 
     #[test]
     fn sizes_match_the_documented_layout() {
-        assert_eq!(INIT_LEN, 80);
-        assert_eq!(RESPONSE_LEN, 60);
+        assert_eq!(INIT_LEN, 84);
+        assert_eq!(RESPONSE_LEN, 61);
         assert_eq!(DATA_HEADER_LEN, 16);
         assert_eq!(MAX_PAYLOAD, 1248);
         assert_eq!(MAX_BODY, 1247);
