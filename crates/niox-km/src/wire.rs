@@ -7,9 +7,16 @@
 //! | 1 frame   | class (1), seq (4), then 1..=[`MAX_FRAME_EVENTS`] × { type (2), code (2), value (4) } |
 //! | 2 caps    | class (1), generation (4), capabilities (below)               |
 //! | 3 caps ack| class (1), generation (4)                                     |
+//! | 4 focus   | generation (4), focused (1: 0 or 1)                           |
+//! | 5 focus ack| generation (4)                                               |
 //!
 //! `class` is the [`DeviceClass`] the message is about: which of the
 //! client's virtual devices it plays into, creates, or acknowledges.
+//!
+//! A focus message tells a client that the host's focus moved to it or
+//! away from it, so it can show whether it has focus. Its generation
+//! counts focus messages to that client, so a late resend of an older
+//! one is told apart from the latest.
 //!
 //! A frame is one evdev frame: the events between two `SYN_REPORT`s, not
 //! including the `SYN_REPORT` itself, which the receiver appends when it
@@ -43,6 +50,8 @@ pub const MAX_FRAME_EVENTS: usize = (MAX_MESSAGE - FRAME_HEADER) / EVENT_LEN;
 const KIND_FRAME: u8 = 1;
 const KIND_CAPS: u8 = 2;
 const KIND_CAPS_ACK: u8 = 3;
+const KIND_FOCUS: u8 = 4;
+const KIND_FOCUS_ACK: u8 = 5;
 
 /// A KM message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +71,11 @@ pub enum Message {
     },
     /// Client → host: acknowledges [`Message::Capabilities`].
     CapabilitiesAck { class: DeviceClass, generation: u32 },
+    /// Host → client: focus moved to this client (`focused`) or away
+    /// from it. Resent until acknowledged.
+    Focus { generation: u32, focused: bool },
+    /// Client → host: acknowledges [`Message::Focus`].
+    FocusAck { generation: u32 },
 }
 
 /// Why a message couldn't be encoded or decoded.
@@ -110,6 +124,18 @@ impl Message {
             Message::CapabilitiesAck { class, generation } => {
                 buf.push(KIND_CAPS_ACK);
                 buf.push(class.to_byte());
+                buf.extend_from_slice(&generation.to_be_bytes());
+            }
+            Message::Focus {
+                generation,
+                focused,
+            } => {
+                buf.push(KIND_FOCUS);
+                buf.extend_from_slice(&generation.to_be_bytes());
+                buf.push(u8::from(*focused));
+            }
+            Message::FocusAck { generation } => {
+                buf.push(KIND_FOCUS_ACK);
                 buf.extend_from_slice(&generation.to_be_bytes());
             }
         }
@@ -173,6 +199,22 @@ impl Message {
                 let generation = r.u32().ok_or(WireError::Malformed("capabilities ack"))?;
                 Message::CapabilitiesAck { class, generation }
             }
+            KIND_FOCUS => {
+                let generation = r.u32().ok_or(WireError::Malformed("focus"))?;
+                let focused = match r.u8() {
+                    Some(0) => false,
+                    Some(1) => true,
+                    _ => return Err(WireError::Malformed("focus")),
+                };
+                Message::Focus {
+                    generation,
+                    focused,
+                }
+            }
+            KIND_FOCUS_ACK => {
+                let generation = r.u32().ok_or(WireError::Malformed("focus ack"))?;
+                Message::FocusAck { generation }
+            }
             other => return Err(WireError::UnknownKind(other)),
         };
         if !r.0.is_empty() {
@@ -180,6 +222,8 @@ impl Message {
                 Message::Frame { .. } => "frame",
                 Message::Capabilities { .. } => "capabilities",
                 Message::CapabilitiesAck { .. } => "capabilities ack",
+                Message::Focus { .. } => "focus",
+                Message::FocusAck { .. } => "focus ack",
             }));
         }
         Ok(msg)
@@ -508,5 +552,34 @@ mod tests {
         });
         assert_eq!(Message::decode(&[]), Err(WireError::Empty));
         assert_eq!(Message::decode(&[9]), Err(WireError::UnknownKind(9)));
+    }
+
+    #[test]
+    fn focus_round_trip() {
+        for focused in [false, true] {
+            round_trip(Message::Focus {
+                generation: 0x0102_0304,
+                focused,
+            });
+        }
+        round_trip(Message::FocusAck {
+            generation: u32::MAX,
+        });
+        assert_eq!(
+            Message::Focus {
+                generation: 1,
+                focused: true
+            }
+            .to_bytes()
+            .unwrap(),
+            [KIND_FOCUS, 0, 0, 0, 1, 1]
+        );
+        for bad in [&[KIND_FOCUS, 0, 0, 0, 1, 2][..], &[KIND_FOCUS, 0, 0, 0, 1]] {
+            assert_eq!(Message::decode(bad), Err(WireError::Malformed("focus")));
+        }
+        assert_eq!(
+            Message::decode(&[KIND_FOCUS_ACK, 0, 0, 0, 1, 0]),
+            Err(WireError::Malformed("focus ack"))
+        );
     }
 }

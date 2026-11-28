@@ -46,13 +46,22 @@ impl Hosts {
         }
     }
 
-    /// Handles a transport event for a peer whose role is `host`.
-    pub fn on_event(&mut self, handle: &Handle, event: Event<'_>) {
+    /// Whether `peer` is a host whose focus is on this machine.
+    pub fn is_focused(&self, peer: PeerId) -> bool {
+        self.hosts.get(&peer).is_some_and(|h| h.km.is_focused())
+    }
+
+    /// Handles a transport event for a peer whose role is `host`. Returns
+    /// whether that host's focus moved to or away from this machine.
+    pub fn on_event(&mut self, handle: &Handle, event: Event<'_>) -> bool {
         match event {
             // The host starts by sending capabilities.
-            Event::Up(_) => {}
+            Event::Up(_) => false,
             Event::Down(peer) => {
-                let Some(host) = self.host(peer) else { return };
+                let Some(host) = self.host(peer) else {
+                    return false;
+                };
+                let focused = host.km.is_focused();
                 let releases = host.km.host_down();
                 if !releases.is_empty() {
                     info!(
@@ -64,23 +73,41 @@ impl Hosts {
                 for (class, events) in releases {
                     play(host, class, &events, handle, peer);
                 }
+                focused
             }
             Event::Data { peer, body, .. } => match Message::decode(body) {
                 Ok(message) => self.on_message(handle, peer, message),
-                Err(e) => debug!(peer = %handle.peer_name(peer), "dropped a KM message: {e}"),
+                Err(e) => {
+                    debug!(peer = %handle.peer_name(peer), "dropped a KM message: {e}");
+                    false
+                }
             },
         }
     }
 
-    fn on_message(&mut self, handle: &Handle, peer: PeerId, message: Message) {
-        let Some(host) = self.host(peer) else { return };
+    /// Returns whether the message moved the host's focus.
+    fn on_message(&mut self, handle: &Handle, peer: PeerId, message: Message) -> bool {
+        let Some(host) = self.host(peer) else {
+            return false;
+        };
         let Some(out) = host.km.on_message(message) else {
             debug!(
                 peer = %handle.peer_name(peer),
                 "unexpected KM message from a host"
             );
-            return;
+            return false;
         };
+        if let Some(focused) = out.focused {
+            info!(
+                host = %handle.peer_name(peer),
+                "{}",
+                if focused {
+                    "focus moved here"
+                } else {
+                    "focus moved away"
+                }
+            );
+        }
         let class = out.class;
         if let Some(caps) = out.recreate {
             // A host with nothing in this class yet has nothing to play
@@ -108,7 +135,7 @@ impl Hosts {
                     // Forget the class without acknowledging, so the
                     // host's resend retries creating the device.
                     host.km.forget(class);
-                    return;
+                    return false;
                 }
             }
         }
@@ -116,6 +143,7 @@ impl Hosts {
         if let Some(reply) = out.reply {
             send(handle, &mut self.buf, peer, &reply);
         }
+        out.focused.is_some()
     }
 
     fn host(&mut self, peer: PeerId) -> Option<&mut FromHost> {

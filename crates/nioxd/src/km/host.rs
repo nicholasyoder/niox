@@ -196,7 +196,7 @@ pub fn on_event(state: &Mutex<State>, handle: &Handle, event: Event<'_>) {
         Event::Up(peer) => s.step(handle, |km, out| km.peer_up(peer, Instant::now(), out)),
         Event::Down(peer) => {
             let was_ready = s.is_ready(peer);
-            s.step(handle, |km, out| km.peer_down(peer, out));
+            s.step(handle, |km, out| km.peer_down(peer, Instant::now(), out));
             if was_ready {
                 info!(
                     client = %handle.peer_name(peer),
@@ -342,7 +342,9 @@ impl Host {
     /// Moves focus on a control request. Errors are for the requester.
     pub fn set_focus(&self, handle: &Handle, target: Target<PeerId>) -> Result<(), Unavailable> {
         let mut result = Ok(());
-        lock(&self.state).step(handle, |km, out| result = km.set_focus(target, out));
+        lock(&self.state).step(handle, |km, out| {
+            result = km.set_focus(target, Instant::now(), out)
+        });
         result
     }
 
@@ -398,7 +400,7 @@ impl Host {
             let mut s = lock(&self.state);
             s.step(handle, |km, out| {
                 // Focus on the host is always available.
-                let _ = km.set_focus(Target::Host, out);
+                let _ = km.set_focus(Target::Host, Instant::now(), out);
             });
         }
     }
@@ -602,7 +604,9 @@ fn capture(
         lock(state).km.set_absolute_state(class, &axes);
     }
     let end = capture.run(stop, |frame| {
-        lock(state).step(handle, |km, out| km.process_frame(class, frame, out));
+        lock(state).step(handle, |km, out| {
+            km.process_frame(class, frame, Instant::now(), out)
+        });
     });
     match end {
         Ok(CaptureEnd::Stopped) => debug!(path = %path.display(), "released"),

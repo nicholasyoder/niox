@@ -12,7 +12,9 @@ use crate::wire::Message;
 /// recreate `class`'s device, play events into it, then send the reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientOutput {
-    /// The virtual device the message is about.
+    /// The virtual device the message is about. A focus message isn't
+    /// about one: it has [`DeviceClass::Keyboard`], with nothing to
+    /// recreate or play.
     pub class: DeviceClass,
     /// (Re)create `class`'s virtual device with these capabilities.
     /// Destroying the old device releases anything held on it. Empty
@@ -24,6 +26,8 @@ pub struct ClientOutput {
     pub play: Vec<InputEvent>,
     /// Send this back to the host.
     pub reply: Option<Message>,
+    /// The host's focus moved to this machine (`true`) or away from it.
+    pub focused: Option<bool>,
 }
 
 impl ClientOutput {
@@ -33,6 +37,7 @@ impl ClientOutput {
             recreate: None,
             play: Vec::new(),
             reply: None,
+            focused: None,
         }
     }
 }
@@ -53,10 +58,17 @@ struct Device {
 /// or motion is dropped, since replaying it late could leave a key stuck
 /// down, while a release can only ever un-stick one. Frames for a class
 /// whose device doesn't exist yet are dropped.
+///
+/// The host also says when its focus moves to or away from this machine
+/// ([`ClientKm::is_focused`]). Focus messages are numbered too, so a late
+/// resend of an older one doesn't undo a newer one.
 #[derive(Debug, Default)]
 pub struct ClientKm {
     devices: BTreeMap<DeviceClass, Device>,
     last_seq: Option<u32>,
+    focused: bool,
+    /// The newest focus message's generation in this session.
+    focus_generation: Option<u32>,
 }
 
 impl ClientKm {
@@ -68,6 +80,11 @@ impl ClientKm {
     /// created.
     pub fn capabilities(&self, class: DeviceClass) -> Option<&Capabilities> {
         self.devices.get(&class).map(|d| &d.caps)
+    }
+
+    /// The host's focus is on this machine, as last told in this session.
+    pub fn is_focused(&self) -> bool {
+        self.focused
     }
 
     /// Creating `class`'s device failed: forget it, so the host's next
@@ -133,14 +150,35 @@ impl ClientKm {
                     .collect();
                 Some(out)
             }
-            Message::CapabilitiesAck { .. } => None,
+            Message::Focus {
+                generation,
+                focused,
+            } => {
+                let mut out = ClientOutput::new(DeviceClass::Keyboard);
+                out.reply = Some(Message::FocusAck { generation });
+                if self
+                    .focus_generation
+                    .is_none_or(|last| is_newer(generation, last))
+                {
+                    self.focus_generation = Some(generation);
+                    if self.focused != focused {
+                        self.focused = focused;
+                        out.focused = Some(focused);
+                    }
+                }
+                Some(out)
+            }
+            Message::CapabilitiesAck { .. } | Message::FocusAck { .. } => None,
         }
     }
 
     /// The session with the host is gone: release everything it left held,
     /// per device. The devices stay, ready for the next session.
+    /// It no longer has focus here.
     pub fn host_down(&mut self) -> Vec<(DeviceClass, Vec<InputEvent>)> {
         self.last_seq = None;
+        self.focused = false;
+        self.focus_generation = None;
         self.devices
             .iter_mut()
             .map(|(&class, dev)| (class, dev.held.release_all()))
@@ -354,5 +392,60 @@ mod tests {
             }),
             None
         );
+        assert_eq!(
+            ready().on_message(Message::FocusAck { generation: 1 }),
+            None
+        );
+    }
+
+    fn focus(generation: u32, focused: bool) -> Message {
+        Message::Focus {
+            generation,
+            focused,
+        }
+    }
+
+    #[test]
+    fn focus_is_acked_and_reported_when_it_changes() {
+        let mut c = ready();
+        assert!(!c.is_focused());
+        let out = c.on_message(focus(7, true)).unwrap();
+        assert_eq!(out.reply, Some(Message::FocusAck { generation: 7 }));
+        assert_eq!(out.focused, Some(true));
+        assert!((out.recreate.is_none() && out.play.is_empty()));
+        assert!(c.is_focused());
+        // A resend is acked again but changes nothing.
+        let out = c.on_message(focus(7, true)).unwrap();
+        assert_eq!(out.reply, Some(Message::FocusAck { generation: 7 }));
+        assert_eq!(out.focused, None);
+        assert_eq!(c.on_message(focus(8, false)).unwrap().focused, Some(false));
+        assert!(!c.is_focused());
+    }
+
+    #[test]
+    fn a_late_focus_message_is_acked_but_ignored() {
+        let mut c = ready();
+        c.on_message(focus(u32::MAX, true));
+        // Wraps.
+        c.on_message(focus(0, false));
+        let out = c.on_message(focus(u32::MAX, true)).unwrap();
+        assert_eq!(
+            out.reply,
+            Some(Message::FocusAck {
+                generation: u32::MAX
+            })
+        );
+        assert_eq!(out.focused, None);
+        assert!(!c.is_focused());
+    }
+
+    #[test]
+    fn focus_ends_with_the_session() {
+        let mut c = ready();
+        c.on_message(focus(9, true));
+        c.host_down();
+        assert!(!c.is_focused());
+        // The next session may number from anywhere.
+        assert_eq!(c.on_message(focus(1, true)).unwrap().focused, Some(true));
     }
 }

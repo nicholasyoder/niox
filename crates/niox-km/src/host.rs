@@ -15,9 +15,10 @@ use crate::held::HeldKeys;
 use crate::hotkey::Switcher;
 use crate::wire::{MAX_FRAME_EVENTS, MAX_MESSAGE, Message, WireError, capabilities_len};
 
-/// First resend delay for unacknowledged capabilities; doubles per resend.
+/// First resend delay for unacknowledged capabilities (and focus
+/// messages); doubles per resend.
 pub const CAPS_RESEND_INITIAL: Duration = Duration::from_millis(250);
-/// Longest delay between capabilities resends.
+/// Longest delay between capabilities (and focus message) resends.
 pub const CAPS_RESEND_MAX: Duration = Duration::from_secs(2);
 
 /// Something for the caller to do, produced by [`HostKm`] in order.
@@ -58,6 +59,11 @@ struct Client<P> {
     pending: BTreeMap<DeviceClass, Pending>,
     /// Classes acknowledged in this session.
     acked: BTreeSet<DeviceClass>,
+    /// The last focus message's generation; counts across sessions.
+    focus_generation: u32,
+    /// The last focus message, while it's unacknowledged: whether it
+    /// said focused, and when to resend it.
+    focus_pending: Option<(bool, Pending)>,
 }
 
 impl<P> Client<P> {
@@ -69,7 +75,17 @@ impl<P> Client<P> {
             next_seq: 0,
             pending: BTreeMap::new(),
             acked: BTreeSet::new(),
+            focus_generation: 0,
+            focus_pending: None,
         }
+    }
+
+    /// Forgets what was sent in the last session.
+    fn reset(&mut self) {
+        self.held.clear();
+        self.pending.clear();
+        self.acked.clear();
+        self.focus_pending = None;
     }
 }
 
@@ -93,6 +109,10 @@ struct Pending {
 /// target, everything held there is released, and touches in progress
 /// are ended. When a client's session drops, the client releases its own
 /// keys.
+///
+/// A client is told when focus moves to it or away from it (a
+/// [`Message::Focus`], resent until acknowledged, as capabilities are),
+/// so it can show whether it has focus. A new session starts without it.
 ///
 /// Each absolute class's axis values are kept (see [`AbsoluteState`]),
 /// seeded from the devices with [`HostKm::set_absolute_state`], and the
@@ -228,8 +248,10 @@ impl<P: Copy + Eq> HostKm<P> {
         {
             self.release(focus, out);
         }
+        // A removed client is still known here, so it's told once (with no
+        // resends) that focus left it.
         if let Some(new) = self.ring.set_clients(clients.iter().map(|&(p, _)| p)) {
-            self.focus_moved(new, out);
+            self.focus_moved(focus, new, now, out);
         }
 
         let mut old = std::mem::take(&mut self.clients);
@@ -288,6 +310,7 @@ impl<P: Copy + Eq> HostKm<P> {
         &mut self,
         class: DeviceClass,
         frame: &[InputEvent],
+        now: Instant,
         out: &mut Vec<HostOutput<P>>,
     ) {
         let mut current = Vec::with_capacity(frame.len() + 1);
@@ -326,7 +349,7 @@ impl<P: Copy + Eq> HostKm<P> {
                 self.emit(old, class, std::mem::take(&mut current), out);
                 if let Some(new) = self.ring.advance() {
                     self.release(old, out);
-                    self.focus_moved(new, out);
+                    self.focus_moved(old, new, now, out);
                 }
             }
             if self.next_hotkey.is_some() {
@@ -345,12 +368,13 @@ impl<P: Copy + Eq> HostKm<P> {
     pub fn set_focus(
         &mut self,
         target: Target<P>,
+        now: Instant,
         out: &mut Vec<HostOutput<P>>,
     ) -> Result<(), Unavailable> {
         let old = self.focus();
         if let Some(new) = self.ring.focus(target)? {
             self.release(old, out);
-            self.focus_moved(new, out);
+            self.focus_moved(old, new, now, out);
         }
         Ok(())
     }
@@ -361,16 +385,20 @@ impl<P: Copy + Eq> HostKm<P> {
         let Some(c) = self.client_mut(peer) else {
             return;
         };
-        c.up = true;
-        c.held.clear();
         c.next_seq = 0;
-        c.pending.clear();
-        c.acked.clear();
+        c.reset();
         // Down always precedes a replacement Up, but don't rely on it: a
         // new session has no devices until it acknowledges, so the client
-        // leaves the focus cycle (and focus, if it had it) until then.
+        // leaves the focus cycle (and focus, if it had it) until then. The
+        // new session starts without focus, so it isn't told (it's marked
+        // up only after).
+        c.up = false;
+        let old = self.focus();
         if let Some(new) = self.ring.set_available(peer, false) {
-            self.focus_moved(new, out);
+            self.focus_moved(old, new, now, out);
+        }
+        if let Some(c) = self.client_mut(peer) {
+            c.up = true;
         }
         let classes: Vec<DeviceClass> = self.caps.keys().copied().collect();
         for class in classes {
@@ -380,22 +408,30 @@ impl<P: Copy + Eq> HostKm<P> {
 
     /// The session with `peer` is gone. If it had focus, focus returns to
     /// the host. Nothing is sent: the client releases its own keys.
-    pub fn peer_down(&mut self, peer: P, out: &mut Vec<HostOutput<P>>) {
+    pub fn peer_down(&mut self, peer: P, now: Instant, out: &mut Vec<HostOutput<P>>) {
         let Some(c) = self.client_mut(peer) else {
             return;
         };
         c.up = false;
-        c.held.clear();
-        c.pending.clear();
-        c.acked.clear();
+        c.reset();
+        let old = self.focus();
         if let Some(new) = self.ring.set_available(peer, false) {
-            self.focus_moved(new, out);
+            self.focus_moved(old, new, now, out);
         }
     }
 
     /// Handles a message from a client. Only acknowledgments are expected;
     /// anything else is returned as an error for the caller to log.
     pub fn on_message(&mut self, peer: P, message: &Message) -> Result<(), UnexpectedMessage> {
+        if let &Message::FocusAck { generation } = message {
+            let c = self.client_mut(peer).ok_or(UnexpectedMessage)?;
+            if c.focus_pending
+                .is_some_and(|(_, p)| p.generation == generation)
+            {
+                c.focus_pending = None;
+            }
+            return Ok(());
+        }
         let &Message::CapabilitiesAck { class, generation } = message else {
             return Err(UnexpectedMessage);
         };
@@ -460,7 +496,8 @@ impl<P: Copy + Eq> HostKm<P> {
         Ok(())
     }
 
-    /// Resends any capabilities whose acknowledgment is overdue.
+    /// Resends any capabilities or focus message whose acknowledgment is
+    /// overdue.
     pub fn poll(&mut self, now: Instant, out: &mut Vec<HostOutput<P>>) {
         let due: Vec<(P, DeviceClass, Duration)> = self
             .clients
@@ -476,13 +513,33 @@ impl<P: Copy + Eq> HostKm<P> {
             let next = (backoff * 2).min(CAPS_RESEND_MAX);
             self.send_caps(peer, class, now, next, out);
         }
+        for c in &mut self.clients {
+            if let Some((focused, p)) = &mut c.focus_pending
+                && p.due <= now
+            {
+                p.backoff = (p.backoff * 2).min(CAPS_RESEND_MAX);
+                p.due = now + p.backoff;
+                out.push(HostOutput::Send {
+                    peer: c.peer,
+                    message: Message::Focus {
+                        generation: p.generation,
+                        focused: *focused,
+                    },
+                });
+            }
+        }
     }
 
     /// When [`HostKm::poll`] next has work, if ever.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.clients
             .iter()
-            .flat_map(|c| c.pending.values().map(|p| p.due))
+            .flat_map(|c| {
+                c.pending
+                    .values()
+                    .chain(c.focus_pending.as_ref().map(|(_, p)| p))
+                    .map(|p| p.due)
+            })
             .min()
     }
 
@@ -543,12 +600,50 @@ impl<P: Copy + Eq> HostKm<P> {
         }
     }
 
-    /// Focus has moved to `new` (after [`HostKm::release`] on the old
-    /// target, if it had any): it isn't up to date in any absolute class
-    /// yet.
-    fn focus_moved(&mut self, new: Target<P>, out: &mut Vec<HostOutput<P>>) {
+    /// Focus has moved from `old` to `new` (after [`HostKm::release`] on
+    /// `old`, if it had any): `new` isn't up to date in any absolute
+    /// class yet, and clients among them are told.
+    fn focus_moved(
+        &mut self,
+        old: Target<P>,
+        new: Target<P>,
+        now: Instant,
+        out: &mut Vec<HostOutput<P>>,
+    ) {
         self.synced.clear();
         out.push(HostOutput::Focus(new));
+        if let Target::Client(peer) = old
+            && old != new
+        {
+            self.tell_focus(peer, false, now, out);
+        }
+        if let Target::Client(peer) = new {
+            self.tell_focus(peer, true, now, out);
+        }
+    }
+
+    /// Tells `peer` whether it has focus, if its session is up.
+    fn tell_focus(&mut self, peer: P, focused: bool, now: Instant, out: &mut Vec<HostOutput<P>>) {
+        let Some(c) = self.client_mut(peer).filter(|c| c.up) else {
+            return;
+        };
+        c.focus_generation = c.focus_generation.wrapping_add(1);
+        let generation = c.focus_generation;
+        c.focus_pending = Some((
+            focused,
+            Pending {
+                generation,
+                due: now + CAPS_RESEND_INITIAL,
+                backoff: CAPS_RESEND_INITIAL,
+            },
+        ));
+        out.push(HostOutput::Send {
+            peer,
+            message: Message::Focus {
+                generation,
+                focused,
+            },
+        });
     }
 
     fn emit(
@@ -743,8 +838,8 @@ mod tests {
 
         fn frame_in(&mut self, class: DeviceClass, events: &[InputEvent]) -> Vec<HostOutput<char>> {
             let mut out = vec![];
-            self.km.process_frame(class, events, &mut out);
-            out
+            self.km.process_frame(class, events, self.now, &mut out);
+            no_focus_messages(out)
         }
 
         fn press(&mut self, code: u16) -> Vec<HostOutput<char>> {
@@ -763,6 +858,34 @@ mod tests {
             }
             out
         }
+    }
+
+    /// `out` without the focus messages to clients, which most tests
+    /// aren't about.
+    fn no_focus_messages(mut out: Vec<HostOutput<char>>) -> Vec<HostOutput<char>> {
+        out.retain(|o| {
+            !matches!(
+                o,
+                Send {
+                    message: Message::Focus { .. },
+                    ..
+                }
+            )
+        });
+        out
+    }
+
+    /// The focus messages in `out`: to whom, and whether focused.
+    fn focus_messages(out: &[HostOutput<char>]) -> Vec<(char, bool)> {
+        out.iter()
+            .filter_map(|o| match o {
+                Send {
+                    peer,
+                    message: Message::Focus { focused, .. },
+                } => Some((*peer, *focused)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Strips sequence numbers, for comparing frames sent to clients.
@@ -897,7 +1020,10 @@ mod tests {
         let mut out = vec![];
         r.km.set_clients([('b', true)], r.now, &mut out);
         assert_eq!(sent(&out), [('a', vec![key(A, KEY_UP)])]);
-        assert_eq!(out.last(), Some(&Focus(Host)));
+        assert!(out.contains(&Focus(Host)));
+        // Told once that focus left it, and never again.
+        assert_eq!(focus_messages(&out), [('a', false)]);
+        assert_eq!(r.km.next_deadline(), None);
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['b']);
         // 'a' is gone: its messages and events are ignored.
         assert!(r.km.on_message('a', &ack(Keyboard, 1)).is_err());
@@ -1060,7 +1186,7 @@ mod tests {
         r.hotkey();
         r.press(A); // held on 'a'
         let mut out = vec![];
-        r.km.peer_down('a', &mut out);
+        r.km.peer_down('a', r.now, &mut out);
         // Nothing is sent to a peer that's gone; it releases its own keys.
         assert_eq!(out, [Focus(Host)]);
         assert_eq!(r.hotkey(), [Focus(Client('b'))]);
@@ -1075,7 +1201,7 @@ mod tests {
         r.hotkey();
         r.hotkey(); // 'b'
         let mut out = vec![];
-        r.km.peer_down('a', &mut out);
+        r.km.peer_down('a', r.now, &mut out);
         assert!(out.is_empty());
         assert_eq!(r.km.focus(), Client('b'));
     }
@@ -1086,7 +1212,7 @@ mod tests {
         r.connect('a');
         r.hotkey();
         r.press(A);
-        r.km.peer_down('a', &mut vec![]);
+        r.km.peer_down('a', r.now, &mut vec![]);
         r.connect('a');
         r.hotkey();
         // A is still physically down; its release doesn't reach the new
@@ -1107,12 +1233,28 @@ mod tests {
         let mut r = Rig::new(&['a', 'b']);
         r.connect('b');
         let mut out = vec![];
-        assert_eq!(r.km.set_focus(Client('a'), &mut out), Err(Unavailable));
+        assert_eq!(
+            r.km.set_focus(Client('a'), r.now, &mut out),
+            Err(Unavailable)
+        );
         r.press(SHIFT);
-        r.km.set_focus(Client('b'), &mut out).unwrap();
-        assert_eq!(out, [Local(vec![key(SHIFT, KEY_UP)]), Focus(Client('b'))]);
+        r.km.set_focus(Client('b'), r.now, &mut out).unwrap();
+        assert_eq!(
+            out,
+            [
+                Local(vec![key(SHIFT, KEY_UP)]),
+                Focus(Client('b')),
+                Send {
+                    peer: 'b',
+                    message: Message::Focus {
+                        generation: 1,
+                        focused: true
+                    }
+                }
+            ]
+        );
         out.clear();
-        r.km.set_focus(Client('b'), &mut out).unwrap();
+        r.km.set_focus(Client('b'), r.now, &mut out).unwrap();
         assert!(out.is_empty());
     }
 
@@ -1182,7 +1324,7 @@ mod tests {
     fn peer_down_stops_resends() {
         let mut r = Rig::new(&['a']);
         r.km.peer_up('a', r.now, &mut vec![]);
-        r.km.peer_down('a', &mut vec![]);
+        r.km.peer_down('a', r.now, &mut vec![]);
         assert_eq!(r.km.next_deadline(), None);
         // A late ack from the dead session doesn't make it ready.
         r.km.on_message('a', &ack(Keyboard, 1)).unwrap();
@@ -1573,5 +1715,98 @@ mod tests {
         let out = sent(&r.frame_in(TOUCHPAD, &touch(-1, None)));
         assert_eq!(out[0].1[0], abs(ABS_Y, 7));
         assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn clients_are_told_as_focus_moves_to_and_from_them() {
+        let mut r = Rig::new(&['a', 'b']);
+        r.connect('a');
+        r.connect('b');
+        let switch = |r: &mut Rig| {
+            let mut out = vec![];
+            for (code, value) in [(META, 1), (GRAVE, 1), (GRAVE, 0), (META, 0)] {
+                r.km.process_frame(Keyboard, &[key(code, value)], r.now, &mut out);
+            }
+            focus_messages(&out)
+        };
+        assert_eq!(switch(&mut r), [('a', true)]);
+        assert_eq!(switch(&mut r), [('a', false), ('b', true)]);
+        assert_eq!(switch(&mut r), [('b', false)]);
+    }
+
+    #[test]
+    fn focus_messages_resend_with_backoff_until_acked() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        let t0 = r.now;
+        assert_eq!(r.km.next_deadline(), None);
+        let mut out = vec![];
+        r.km.set_focus(Client('a'), t0, &mut out).unwrap();
+        assert_eq!(r.km.next_deadline(), Some(t0 + CAPS_RESEND_INITIAL));
+
+        let resend = |r: &mut Rig, at: Instant| {
+            let mut out = vec![];
+            r.km.poll(at, &mut out);
+            out
+        };
+        let focus_1 = Send {
+            peer: 'a',
+            message: Message::Focus {
+                generation: 1,
+                focused: true,
+            },
+        };
+        assert!(resend(&mut r, t0 + CAPS_RESEND_INITIAL / 2).is_empty());
+        let t1 = t0 + CAPS_RESEND_INITIAL;
+        assert_eq!(resend(&mut r, t1), std::slice::from_ref(&focus_1));
+        assert_eq!(r.km.next_deadline(), Some(t1 + CAPS_RESEND_INITIAL * 2));
+
+        // Focus moves on before the ack: only the newest is resent, and
+        // an ack for the older one doesn't stop it.
+        let mut out = vec![];
+        r.km.set_focus(Host, t1, &mut out).unwrap();
+        assert_eq!(focus_messages(&out), [('a', false)]);
+        r.km.on_message('a', &Message::FocusAck { generation: 1 })
+            .unwrap();
+        let t2 = t1 + CAPS_RESEND_INITIAL;
+        assert_eq!(focus_messages(&resend(&mut r, t2)), [('a', false)]);
+        r.km.on_message('a', &Message::FocusAck { generation: 2 })
+            .unwrap();
+        assert_eq!(r.km.next_deadline(), None);
+        assert!(resend(&mut r, t2 + CAPS_RESEND_MAX).is_empty());
+    }
+
+    #[test]
+    fn a_dropped_session_isnt_told_and_stops_resends() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        let mut out = vec![];
+        r.km.set_focus(Client('a'), r.now, &mut out).unwrap();
+        let mut out = vec![];
+        r.km.peer_down('a', r.now, &mut out);
+        assert_eq!(out, [Focus(Host)]);
+        assert_eq!(r.km.next_deadline(), None);
+
+        // Nor is a replacement session that takes focus away.
+        r.connect('a');
+        r.km.set_focus(Client('a'), r.now, &mut vec![]).unwrap();
+        let mut out = vec![];
+        r.km.peer_up('a', r.now, &mut out);
+        assert!(out.contains(&Focus(Host)));
+        assert!(focus_messages(&out).is_empty());
+    }
+
+    #[test]
+    fn focus_acks_from_strangers_are_unexpected() {
+        let mut r = Rig::new(&['a']);
+        assert!(
+            r.km.on_message('z', &Message::FocusAck { generation: 1 })
+                .is_err()
+        );
+        // From a client with nothing pending, harmless.
+        assert!(
+            r.km.on_message('a', &Message::FocusAck { generation: 1 })
+                .is_ok()
+        );
     }
 }

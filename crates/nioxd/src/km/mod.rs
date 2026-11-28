@@ -116,6 +116,7 @@ pub struct Live<'a> {
     /// The transport id of each configured peer, in config order.
     ids: &'a [PeerId],
     host: Option<&'a host::Host>,
+    hosts: &'a client::Hosts,
 }
 
 /// The status nioxd publishes for `config`. Without `live` (before KM
@@ -142,6 +143,9 @@ pub fn status(config: &Config, live: Option<&Live<'_>>) -> Status {
                     connected: id.is_some_and(|(handle, id)| handle.is_up(id)),
                     in_focus_cycle: p.role == Role::Client
                         && host.zip(id).is_some_and(|(h, (_, id))| h.is_ready(id)),
+                    focused: live
+                        .zip(id)
+                        .is_some_and(|(l, (_, id))| l.hosts.is_focused(id)),
                 }
             })
             .collect(),
@@ -377,7 +381,7 @@ impl Running {
                 .set(peers_with_role(&self.ids, &self.config, Role::Host));
             // In the same step as the routes, since the handler updates
             // published peers by their place in the config.
-            self.publish(publisher);
+            self.publish_with(publisher, &router.hosts);
         }
         self.set_clients(fatal, publisher)?;
 
@@ -479,17 +483,24 @@ impl Running {
     /// locked: building it locks the host state, and a host step holding
     /// that publishes focus changes.
     fn publish(&self, publisher: &Publisher) {
-        let status = self.status();
+        let router = lock(&self.router);
+        self.publish_with(publisher, &router.hosts);
+    }
+
+    /// [`Running::publish`] with the router already locked.
+    fn publish_with(&self, publisher: &Publisher, hosts: &client::Hosts) {
+        let status = self.status(hosts);
         publisher.update(|s| *s = status);
     }
 
     /// The full status, as of now.
-    fn status(&self) -> Status {
+    fn status(&self, hosts: &client::Hosts) -> Status {
         let handle = self.endpoint.handle();
         let live = Live {
             handle: &handle,
             ids: &self.ids,
             host: self.host.as_ref(),
+            hosts,
         };
         status(&self.config, Some(&live))
     }
@@ -545,23 +556,26 @@ fn handler(
             // Removed by a reload; KM has already let it go.
             return;
         };
-        match role {
+        let focus_moved = match role {
             Role::Client => {
                 if let Some(state) = &router.host {
                     host::on_event(state, handle, event);
                 }
+                false
             }
             Role::Host => router.hosts.on_event(handle, event),
-        }
-        // Data from a host is input frames, which change nothing here;
-        // from a client it may be the acknowledgment that makes it ready.
+        };
+        // Data from a host is mostly input frames, which change nothing
+        // here; from a client it may be the acknowledgment that makes it
+        // ready.
         let connected = match event {
             Event::Up(_) => Some(true),
             Event::Down(_) => Some(false),
-            Event::Data { .. } if role == Role::Client => None,
+            Event::Data { .. } if role == Role::Client || focus_moved => None,
             Event::Data { .. } => return,
         };
         let ready = router.host.as_ref().is_some_and(|s| lock(s).is_ready(peer));
+        let focused = router.hosts.is_focused(peer);
         // Under the router lock, so a reload can't reorder the published
         // peers between reading `index` and using it.
         publisher.update(|s| {
@@ -570,6 +584,7 @@ fn handler(
                     p.connected = connected;
                 }
                 p.in_focus_cycle = ready;
+                p.focused = focused;
             }
         });
     }

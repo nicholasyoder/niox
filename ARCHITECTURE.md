@@ -343,7 +343,14 @@ user session.
     `niox_km::Switcher`). Focus cycles host → each ready client in config
     order → host, tracked by identity so clients joining and leaving
     never move it to a different machine. If the focused client drops,
-    focus returns to the host.
+    focus returns to the host. A client is told when focus moves to it
+    or away from it (a numbered focus message, resent like
+    capabilities until acknowledged, so a late resend can't undo a
+    newer one), and its status shows which hosts have their focus on
+    it; a new session starts without focus. A client that predates
+    these messages drops them and never acknowledges, which costs one
+    small resend every 2s and nothing else, so the transport version
+    is unchanged.
   - *Held keys.* The host tracks which keys are down on each target.
     When focus leaves a target, everything held there is released, and
     a key's later repeats and release never reach a target that didn't
@@ -550,8 +557,8 @@ user session.
     those restart KM as a whole (a new port is bound first, so a taken
     port refuses the reload instead). If applying a reload fails partway,
     nioxd exits and systemd restarts it with the new config.
-- **Control messages that must arrive** (e.g. the capabilities exchange)
-  are acknowledged and resent. Per-event KM traffic is not.
+- **Control messages that must arrive** (the capabilities exchange,
+  focus messages) are acknowledged and resent. Per-event KM traffic is not.
 - Each machine has a keypair; a client trusts a host (and vice versa) by
   having its public key listed in the peer's config — manual trust,
   consistent with the "no auto-discovery" principle above.

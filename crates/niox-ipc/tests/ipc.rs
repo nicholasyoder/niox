@@ -195,6 +195,7 @@ fn peer(name: &str, role: Role, connected: bool) -> PeerStatus {
         role,
         connected,
         in_focus_cycle: connected && role == Role::Client,
+        focused: false,
     }
 }
 

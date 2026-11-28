@@ -116,6 +116,8 @@ editing the config file.
 
 - [x] **Control API: hotkey capture** — `capture_hotkey` on the control socket reports the next combination pressed on the host's keyboards as evdev codes in press order, once all its keys are up (`niox_km::HotkeyCapture`, ahead of the hotkey matcher: its keys reach no target and the current hotkey can't switch; keys held at the start and buttons pass); it times out (10s default, 60s max) and is cancelled when its connection closes; `nioxctl hotkey capture`; verified on the VMs with `virsh send-key`.
 
+- [x] **KM: clients know when they have focus** — the host sends a client a numbered `focus` message (KM kind 4, acked by kind 5, resent with the capabilities backoff) as focus moves to or away from it; host peers' status has `focused`, and `nioxctl status` shows "has focus here". Older clients drop the messages, so the transport version is unchanged.
+
 - [ ] **Tray icon** — a StatusNotifierItem in niox-session via `ksni`
   (D-Bus only, no GUI toolkit):
   - The icon and tooltip show where focus is (host or which client) and

@@ -36,7 +36,7 @@
 //! ```json
 //! {"type":"status","version":"0.1.0","protocol":1,"public_key":"…","port":4777,
 //!  "focus":"host","peers":[{"name":"desk","address":"192.168.1.20","role":"client",
-//!  "connected":true,"in_focus_cycle":true}],
+//!  "connected":true,"in_focus_cycle":true,"focused":false}],
 //!  "audio":{"enabled":true,"mode":"always-mix","latency_ms":200}}
 //! {"type":"ok"}
 //! {"type":"reloaded","changes":["hotkey changed","peer \"desk\" added"]}
@@ -48,7 +48,7 @@
 //! {"type":"error","message":"no client named \"desk\""}
 //! {"type":"error","message":"audio.latency_ms: 5 is out of range (10..=2000)","field":"audio.latency_ms"}
 //! {"type":"event","event":"focus","focus":{"client":"desk"}}
-//! {"type":"event","event":"peer","name":"desk",…,"connected":false,"in_focus_cycle":false}
+//! {"type":"event","event":"peer","name":"desk",…,"connected":false,"in_focus_cycle":false,"focused":false}
 //! {"type":"event","event":"audio","granted":true}
 //! ```
 //!
@@ -407,6 +407,11 @@ pub struct PeerStatus {
     /// For a client: it is connected and ready to take focus. Always
     /// false for a host.
     pub in_focus_cycle: bool,
+    /// For a host: its focus is on this machine, so this machine is
+    /// playing its input. Always false for a client. An older nioxd
+    /// without it reads as false.
+    #[serde(default)]
+    pub focused: bool,
 }
 
 /// A peer's role relative to this machine.
@@ -548,6 +553,7 @@ mod tests {
             role: Role::Client,
             connected: true,
             in_focus_cycle: false,
+            focused: false,
         };
         roundtrip(&Message::Ok, r#"{"type":"ok"}"#);
         roundtrip(
@@ -608,7 +614,7 @@ mod tests {
         );
         roundtrip(
             &Message::Event(Event::Peer(peer.clone())),
-            r#"{"type":"event","event":"peer","name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false}"#,
+            r#"{"type":"event","event":"peer","name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"focused":false}"#,
         );
         let status = Status {
             version: "0.1.0".into(),
@@ -625,7 +631,7 @@ mod tests {
         };
         roundtrip(
             &Message::Status(status),
-            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
+            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"focused":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
         );
     }
 
@@ -636,6 +642,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status.audio, AudioSettings::default());
+    }
+
+    #[test]
+    fn peer_without_focused_reads_as_unfocused() {
+        let peer: PeerStatus = serde_json::from_str(
+            r#"{"name":"office","address":"o","role":"host","connected":true,"in_focus_cycle":false}"#,
+        )
+        .unwrap();
+        assert!(!peer.focused);
     }
 
     #[test]

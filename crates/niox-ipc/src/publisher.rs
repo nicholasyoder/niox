@@ -167,6 +167,7 @@ mod tests {
                     role: Role::Client,
                     connected: false,
                     in_focus_cycle: false,
+                    focused: false,
                 })
                 .collect(),
             audio: Default::default(),

@@ -440,6 +440,7 @@ fn peer_state(p: &PeerStatus) -> &'static str {
         (false, _, _) => "disconnected",
         (true, Role::Client, true) => "connected, in focus cycle",
         (true, Role::Client, false) => "connected, not ready yet",
+        (true, Role::Host, _) if p.focused => "connected, has focus here",
         (true, Role::Host, _) => "connected",
     }
 }

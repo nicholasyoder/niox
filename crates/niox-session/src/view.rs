@@ -174,6 +174,7 @@ mod tests {
             role,
             connected,
             in_focus_cycle: connected && role == Role::Client,
+            focused: false,
         }
     }
 
