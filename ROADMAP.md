@@ -95,7 +95,9 @@ came from is named in parentheses.
   the peer. The trial loop becomes N cheap MACs and at most one
   `respond`. Also cap inits processed per second with a global token
   bucket. The init grows by 16 bytes, so bump `PROTOCOL_VERSION` and
-  the prologue. (TR-1.)
+  the prologue (to 3). While there, log a datagram whose protocol
+  version doesn't match at `warn` (rate-limited, once per source), not
+  `trace`, so a peer on an older niox shows why it's down. (TR-1.)
   *Verification*: a flood of forged inits at line rate leaves every
   peer up and KM responsive on the VMs, and a unit test shows a
   wrong-MAC init costs no DH.
@@ -330,3 +332,16 @@ everything else. Pick these up between steps.
 - [x] **Flaky transport endpoint tests: port reuse race** — tests keep the socket they bound instead of rebinding its port.
 - [x] **Audio: lip sync on clients** — the niox sink reports its latency so players can hold video back.
 - [x] **Audio: lip sync counts the host's output** — the host sends back its playback delay, and the sink adds it.
+
+- [ ] **KM: absolute state isn't synced to a client on focus switch** —
+  the kernel drops absolute values that haven't changed, so a client's
+  absolute device (touchpad, tablet) can be left with stale `ABS_*` and
+  multitouch slot state from before it had focus. A fake touchpad that
+  always touched down at the same Y left the client's device at Y=0,
+  and libinput took every touch as a palm at the edge. When a client
+  gains focus, send each absolute device's current axis values and
+  slot (read with `EVIOCGABS`/`EVIOCGMTSLOTS`) before its first frame.
+  Found while verifying "KM: one virtual device per device class".
+  *Verification*: with `tools/testvm/fake-touchpad.py`, touches made
+  while the host had focus don't break the client's touchpad after a
+  switch.
