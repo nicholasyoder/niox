@@ -13,8 +13,8 @@ use anyhow::Context as _;
 use niox_config::Hotkey;
 use niox_ipc::{self as ipc, Publisher};
 use niox_km::device::{
-    Capture, CaptureEnd, InputDevice, Monitor, MonitorEvent, Stop, VirtualDevice, classify,
-    discover,
+    Capture, CaptureEnd, InputDevice, Monitor, MonitorEvent, PhysicalDevice, Stop, VirtualDevice,
+    classify, discover, discover_companions,
 };
 use niox_km::{
     Capabilities, DeviceClass, HostKm, HostOutput, MAX_ABSOLUTE, Message, Target, Unavailable,
@@ -340,8 +340,9 @@ impl Host {
     }
 }
 
-/// The devices thread: starts a capture thread per keyboard or mouse,
-/// at startup and whenever one is plugged in, and joins them all on stop.
+/// The devices thread: starts a capture thread per keyboard or mouse (and
+/// each companion node of one), at startup and whenever one is plugged in,
+/// and joins them all on stop.
 #[derive(Debug)]
 struct Devices {
     state: Arc<Mutex<State>>,
@@ -357,6 +358,9 @@ struct CaptureThread {
     /// then be reused by a new device while this thread is still
     /// finishing.
     path: Option<PathBuf>,
+    /// The physical device it's part of, if known: its companion nodes
+    /// are captured with it.
+    physical: Option<PhysicalDevice>,
     thread: JoinHandle<()>,
 }
 
@@ -433,19 +437,45 @@ impl Devices {
                 return;
             }
         };
-        if !dev.is_keyboard_or_mouse() {
+        if dev.is_keyboard_or_mouse() {
+            info!(path = %path.display(), name = dev.name(), "input device plugged in");
+            let physical = dev.physical_device();
+            self.add(dev);
+            // Its media-key nodes may have been announced first.
+            if let Some(physical) = physical {
+                match discover_companions(&physical) {
+                    Ok(companions) => {
+                        for dev in companions {
+                            if !self.is_captured(dev.path()) {
+                                info!(path = %dev.path().display(), name = dev.name(), "input device plugged in");
+                                self.add(dev);
+                            }
+                        }
+                    }
+                    Err(e) => error!("{:#}", anyhow::Error::from(e)),
+                }
+            }
+        } else if self
+            .live()
+            .any(|c| c.physical.as_ref().is_some_and(|p| dev.is_companion_of(p)))
+        {
+            info!(path = %path.display(), name = dev.name(), "input device plugged in");
+            self.add(dev);
+        } else {
             debug!(path = %path.display(), name = dev.name(), "not a keyboard or mouse");
-            return;
         }
-        info!(path = %path.display(), name = dev.name(), "input device plugged in");
-        self.add(dev);
+    }
+
+    /// The capture threads still running for a device that's plugged in.
+    fn live(&self) -> impl Iterator<Item = &CaptureThread> {
+        self.captures
+            .iter()
+            .filter(|c| c.path.is_some() && !c.thread.is_finished())
     }
 
     /// Whether a capture thread is still running for `path`.
-    fn is_captured(&mut self, path: &Path) -> bool {
-        self.captures
-            .iter()
-            .any(|c| c.path.as_deref() == Some(path) && !c.thread.is_finished())
+    fn is_captured(&self, path: &Path) -> bool {
+        self.live().any(|c| c.path.as_deref() == Some(path))
     }
 
     /// Makes sure clients can play what `dev` produces, then starts
@@ -456,6 +486,7 @@ impl Devices {
             return;
         };
         let path = dev.path().to_owned();
+        let physical = dev.physical_device();
         let name = format!(
             "capture {}",
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -471,6 +502,7 @@ impl Devices {
                 self.captures.retain(|c| !c.thread.is_finished());
                 self.captures.push(CaptureThread {
                     path: Some(path),
+                    physical,
                     thread,
                 });
             }

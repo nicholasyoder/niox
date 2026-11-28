@@ -96,6 +96,9 @@ came from is named in parentheses.
   the power button and lid switch alone. (KM-4, medium.)
   *Verification*: on a real USB keyboard, volume keys act on the client
   that has focus; the power button still acts on the host.
+  *Status*: code is in and verified on the VMs with uinput fakes
+  (`tools/testvm/fake-keyboard.py`); only the real-USB-keyboard check
+  remains.
 
 - [ ] **Measure KM latency under CPU load** — the capture and driver
   threads run at default priority, and `RestrictRealtime=yes` rules out

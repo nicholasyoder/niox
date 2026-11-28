@@ -2,7 +2,9 @@
 //! mice, reading their frames, and playing frames into a uinput device.
 //!
 //! - [`discover`] lists the devices that look like keyboards or mice (as
-//!   NKMS decides it), never including niox's own virtual devices, and
+//!   NKMS decides it), never including niox's own virtual devices, plus
+//!   the other nodes of the same physical devices that have keys (a USB
+//!   keyboard's media and power keys), and
 //!   [`classify`] combines what they can produce, per
 //!   [`DeviceClass`](crate::DeviceClass).
 //! - [`Capture`] waits for keys to be released, grabs a device exclusively,
@@ -33,7 +35,7 @@ use std::io;
 use std::path::PathBuf;
 
 pub use capture::{Capture, CaptureEnd};
-pub use discover::{InputDevice, classify, discover};
+pub use discover::{InputDevice, PhysicalDevice, classify, discover, discover_companions};
 pub use monitor::{Monitor, MonitorEvent};
 pub use stop::{Stop, StopGuard};
 pub use virt::VirtualDevice;

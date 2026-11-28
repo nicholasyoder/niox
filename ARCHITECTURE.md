@@ -286,9 +286,12 @@ user session.
     every keyboard shares one, every relative pointer shares one, and
     each absolute device (touchpad, tablet, touchscreen, a VM's absolute
     mouse) gets its own, up to 16 (identical ones, like the same device
-    plugged back in, share one). Anything with an absolute axis is
-    absolute, then anything with a relative axis or mouse button is a
-    pointer, and the rest are keyboards. Capabilities are unioned only
+    plugged back in, share one). Anything with an absolute position
+    (`ABS_X`, `ABS_Y`, or their multitouch counterparts) is absolute,
+    then anything with relative motion (`REL_X`, `REL_Y`) or a mouse
+    button is a pointer, and the rest are keyboards; other axes, like a
+    media-key node's `ABS_VOLUME` and `REL_HWHEEL`, don't decide it.
+    Capabilities are unioned only
     within a class: one device carrying a touchpad's `ABS_MT_*`,
     `BTN_TOOL_FINGER`, and `INPUT_PROP_BUTTONPAD` alongside a keyboard
     and mouse is classified by libinput as a touchpad, which then drops
@@ -316,7 +319,17 @@ user session.
     the session drops.
   - *Devices* (`niox_km::device`). Keyboards and mice are found by
     NKMS's heuristic (`BTN_LEFT`, or both `KEY_A` and `KEY_Z`), skipping
-    niox's own `niox virtual …` devices, and each is grabbed
+    niox's own `niox virtual …` devices. Other nodes of the same
+    physical device that have keys are captured with them: the
+    "Consumer Control" and "System Control" nodes carrying a USB
+    keyboard's media and power keys. A physical device is the node's
+    `phys` without its trailing `/inputN`, plus its `uniq` (Bluetooth
+    devices share the adapter's `phys`); the sysfs parent can't serve,
+    since a keyboard's interfaces have different ones and every uinput
+    device has the same. Standalone nodes such as the power button and
+    lid switch share no `phys` with a keyboard and stay with the host.
+    A keyboard plugged in after its companion nodes picks them up then.
+    Each is grabbed
     exclusively with its own capture thread, which tags its frames with
     the device's class. Before grabbing, capture
     waits (bounded) for held keys to be released, since a grab swallows

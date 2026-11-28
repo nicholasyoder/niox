@@ -76,6 +76,12 @@ All verified working:
   run `sudo python3 -I fake-touchpad.py [--swipe]` on the VM; it makes
   a uinput clickpad until killed (`--swipe` also plays a one-finger
   swipe every 3 s).
+- Fake a USB keyboard's media-key nodes: `fake-keyboard.py` makes a
+  keyboard, its "System Control" and "Consumer Control" siblings (tied
+  to it by `phys`), and a standalone power button, and presses keys on
+  them as lines arrive on stdin (see its docstring). Careful with
+  `system 142` (`KEY_SLEEP`): it suspends whichever machine gets it; a
+  suspended VM wakes on `virsh send-key <vm> KEY_LEFTSHIFT`.
 - Serial console (e.g. a stuck kickstart): `python3 -I serial-peek.py <vm> [secs]`.
 - Reset: `virsh snapshot-revert <vm> clean` (snapshot taken shut off,
   right after install; then `virsh start <vm>`).

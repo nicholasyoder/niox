@@ -22,13 +22,20 @@ pub const MAX_ABSOLUTE: u8 = 16;
 
 /// `BTN_MOUSE`..`BTN_JOYSTICK`: mouse buttons.
 const MOUSE_BUTTONS: std::ops::Range<u16> = 0x110..0x120;
+/// `REL_X`, `REL_Y`: relative pointer motion.
+const POINTER_MOTION: [u16; 2] = [0x00, 0x01];
+/// `ABS_X`, `ABS_Y`, `ABS_MT_POSITION_X`, `ABS_MT_POSITION_Y`: absolute
+/// positions.
+const ABSOLUTE_POSITION: [u16; 4] = [0x00, 0x01, 0x35, 0x36];
 
 /// Which virtual device a frame plays into. On the wire it's one byte:
 /// 0 keyboard, 1 pointer, 2 + *n* absolute device *n*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeviceClass {
-    /// Keyboards: devices with neither relative nor absolute axes nor
-    /// mouse buttons.
+    /// Keyboards: devices with no position (relative or absolute) and no
+    /// mouse buttons, including the "Consumer Control" and "System
+    /// Control" nodes of a keyboard's media and power keys, whose
+    /// `ABS_VOLUME` or `REL_HWHEEL` don't make them pointers.
     Keyboard,
     /// Relative pointers (mice, trackballs, trackpoints), including
     /// keyboards with a built-in relative pointer.
@@ -42,14 +49,19 @@ pub enum DeviceClass {
 
 impl DeviceClass {
     /// The class a device with `caps` belongs in, apart from which
-    /// absolute device: anything with an absolute axis is absolute, then
-    /// anything with a relative axis or a mouse button is a pointer, and
-    /// the rest are keyboards.
+    /// absolute device: anything with an absolute position (`ABS_X`,
+    /// `ABS_Y`, or their multitouch counterparts) is absolute, then
+    /// anything with relative motion (`REL_X`, `REL_Y`) or a mouse button
+    /// is a pointer, and the rest are keyboards. Other axes alone, such
+    /// as a media-key node's `ABS_VOLUME` or `REL_HWHEEL`, or a mouse's
+    /// `ABS_VOLUME`, don't decide it.
     pub fn kind_of(caps: &Capabilities) -> DeviceKind {
         let codes = |kind: u16| caps.types().find(|&(k, _)| k == kind).map(|(_, c)| c);
-        if codes(EV_ABS).is_some() {
+        let any =
+            |kind: u16, of: &[u16]| codes(kind).is_some_and(|c| of.iter().any(|x| c.contains(x)));
+        if any(EV_ABS, &ABSOLUTE_POSITION) {
             DeviceKind::Absolute
-        } else if codes(EV_REL).is_some()
+        } else if any(EV_REL, &POINTER_MOTION)
             || codes(EV_KEY).is_some_and(|keys| keys.range(MOUSE_BUTTONS).next().is_some())
         {
             DeviceKind::Pointer
@@ -184,6 +196,33 @@ mod tests {
             DeviceClass::kind_of(&Capabilities::new()),
             DeviceKind::Keyboard
         );
+    }
+
+    #[test]
+    fn other_axes_dont_decide_the_kind() {
+        const KEY_VOLUMEUP: u16 = 115;
+        const REL_HWHEEL: u16 = 0x06;
+        const ABS_VOLUME: u16 = 0x20;
+        // A keyboard's "Consumer Control" node, as many report it.
+        let mut media = Capabilities::new();
+        media.insert(EV_KEY, KEY_VOLUMEUP).unwrap();
+        media.insert(EV_REL, REL_HWHEEL).unwrap();
+        media
+            .insert_abs(
+                ABS_VOLUME,
+                AbsInfo {
+                    maximum: 1023,
+                    ..AbsInfo::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(DeviceClass::kind_of(&media), DeviceKind::Keyboard);
+        // A mouse with ABS_VOLUME (a Logitech MX Vertical) is a pointer.
+        let mut mx = mouse();
+        mx.insert_abs(ABS_VOLUME, AbsInfo::default()).unwrap();
+        assert_eq!(DeviceClass::kind_of(&mx), DeviceKind::Pointer);
+        // ABS_MT_POSITION_X alone is absolute.
+        assert_eq!(DeviceClass::kind_of(&touchpad(10)), DeviceKind::Absolute);
     }
 
     #[test]
