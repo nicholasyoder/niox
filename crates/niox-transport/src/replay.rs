@@ -65,11 +65,17 @@ impl ReplayWindow {
         Ok(())
     }
 
-    /// Checks `counter` and, if it's acceptable, records it. Call only
+    /// Checks `counter` and, if it's acceptable, records it, returning
+    /// whether it's newer than every counter accepted before it (rather
+    /// than one arriving late, reordered behind newer ones). Call only
     /// after the datagram has authenticated, so forged counters can never
     /// move the window.
-    pub(crate) fn accept(&mut self, counter: u64) -> Result<(), Error> {
+    pub(crate) fn accept(&mut self, counter: u64) -> Result<bool, Error> {
         self.check(counter)?;
+        // Having passed the check, a counter equal to a `newest` of 0 is
+        // the first accepted: anything accepted before would have set its
+        // bit or moved `newest`.
+        let newest = counter > self.newest || self.newest == 0;
         let (index, bit) = slot(counter);
         if counter > self.newest {
             // Clear the words between the old newest and the new one; they
@@ -83,7 +89,7 @@ impl ReplayWindow {
             self.newest = counter;
         }
         self.ring[index] |= bit;
-        Ok(())
+        Ok(newest)
     }
 }
 
@@ -195,6 +201,24 @@ mod tests {
             assert!(matches!(w.accept(back), Err(Error::Duplicate(_))));
             back -= 37;
         }
+    }
+
+    #[test]
+    fn reports_whether_each_counter_is_the_newest() {
+        let mut w = ReplayWindow::default();
+        assert!(w.accept(0).unwrap());
+        assert!(w.accept(5).unwrap());
+        assert!(!w.accept(3).unwrap());
+        assert!(!w.accept(4).unwrap());
+        assert!(w.accept(6).unwrap());
+        assert!(w.accept(1000).unwrap());
+        assert!(!w.accept(999).unwrap());
+
+        // A first counter other than 0 is the newest too, and 0 after it
+        // isn't.
+        let mut w = ReplayWindow::default();
+        assert!(w.accept(7).unwrap());
+        assert!(!w.accept(0).unwrap());
     }
 
     #[test]

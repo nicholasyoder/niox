@@ -52,7 +52,7 @@ fn seal(session: &Session, payload: Payload<'_>) -> Vec<u8> {
 /// Opens `datagram` and returns an owned copy of what it carried.
 fn open(session: &Session, datagram: &[u8]) -> Result<Option<(Subsystem, Vec<u8>)>, Error> {
     let mut out = [0; MAX_PAYLOAD];
-    Ok(match session.open(datagram, &mut out)? {
+    Ok(match session.open(datagram, &mut out)?.payload {
         Payload::Keepalive => None,
         Payload::Data(subsystem, body) => Some((subsystem, body.to_vec())),
     })

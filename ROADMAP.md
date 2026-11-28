@@ -108,15 +108,7 @@ came from is named in parentheses.
 
 - [x] **Audio: a host with no output remakes its player every few seconds** — a player waits for an output (`node.linger`) instead of being removed as idle, dropping audio until linked and warning once. (AU-2.)
 
-- [ ] **Transport: replies follow an old datagram's source** — the route
-  moves to the source of any authenticated datagram, even one reordered
-  behind newer ones, so an on-path attacker can resend a captured
-  datagram from elsewhere and redirect replies until the next genuine
-  one (at most a keepalive, 1s). Have `Session::open` report whether
-  the counter is the newest yet seen, and roam only on those (`on_data`
-  in `niox-transport/src/endpoint/driver.rs`). (TR-4, low.)
-  *Verification*: a unit or endpoint test where a stale datagram from a
-  new address doesn't move the route.
+- [x] **Transport: replies follow an old datagram's source** — `Session::open` reports whether a datagram's counter is the newest; the route moves only on those, and never on a replaced session's stragglers once the peer is heard on the new one. (TR-4.)
 
 - [ ] **One user can take every control connection** — the control
   socket's 64-connection limit (`MAX_CONNECTIONS` in

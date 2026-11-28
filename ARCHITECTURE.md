@@ -278,8 +278,11 @@ user session.
   the new one. A handshake naming a session the other side no longer
   has is from (or to) a restarted peer, and is reported as down then
   up.
-  Replies follow a peer's last authenticated source address, so a peer
-  whose IP changed keeps working. Subsystems get per-peer up/down events.
+  Replies follow the source of a peer's newest authenticated datagram,
+  so a peer whose IP changed keeps working. One arriving behind a newer
+  one, or on a replaced session after the peer was heard on the new
+  one, moves nothing: it may be a captured datagram resent from
+  elsewhere. Subsystems get per-peer up/down events.
   Peers can be added, removed, and updated (name, address) while the
   endpoint runs, for config reloads, leaving every other session
   untouched. Peer ids are never reused, so a stale id can't reach a

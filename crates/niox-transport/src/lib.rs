@@ -78,7 +78,7 @@ pub use packet::{
     PROTOCOL_VERSION, RESPONSE_LEN, TAG_LEN, classify,
 };
 pub use replay::{REJECT_AFTER_COUNTER, WINDOW_SIZE};
-pub use session::{Payload, Session, Subsystem};
+pub use session::{Opened, Payload, Session, Subsystem};
 
 /// Why a datagram was rejected or couldn't be built.
 ///

@@ -40,6 +40,17 @@ pub enum Payload<'a> {
     Data(Subsystem, &'a [u8]),
 }
 
+/// A data datagram [`Session::open`] accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Opened<'a> {
+    pub payload: Payload<'a>,
+    /// Whether its counter is newer than any the session accepted before,
+    /// rather than one arriving late, behind newer datagrams. Only the
+    /// newest datagram says where the peer is now: an older one may have
+    /// been captured and resent from somewhere else.
+    pub newest: bool,
+}
+
 /// One established session with a peer: two keys (one per direction), the
 /// indices each side uses to address it, the send counter, and the receive
 /// replay window. It knows nothing about sockets.
@@ -149,7 +160,7 @@ impl Session {
     ///
     /// The datagram is authenticated before its counter is recorded, so a
     /// forged datagram can never move the replay window.
-    pub fn open<'a>(&self, datagram: &[u8], out: &'a mut [u8]) -> Result<Payload<'a>, Error> {
+    pub fn open<'a>(&self, datagram: &[u8], out: &'a mut [u8]) -> Result<Opened<'a>, Error> {
         let Datagram::Data {
             receiver_index,
             counter,
@@ -176,12 +187,13 @@ impl Session {
         // check-and-record happens after authentication.
         self.lock_window().check(counter)?;
         let len = self.transport.read_message(counter, ciphertext, out)?;
-        self.lock_window().accept(counter)?;
+        let newest = self.lock_window().accept(counter)?;
 
-        match &out[..len] {
-            [] => Ok(Payload::Keepalive),
-            [subsystem, body @ ..] => Ok(Payload::Data(Subsystem::try_from(*subsystem)?, body)),
-        }
+        let payload = match &out[..len] {
+            [] => Payload::Keepalive,
+            [subsystem, body @ ..] => Payload::Data(Subsystem::try_from(*subsystem)?, body),
+        };
+        Ok(Opened { payload, newest })
     }
 
     fn lock_window(&self) -> std::sync::MutexGuard<'_, ReplayWindow> {
@@ -216,7 +228,10 @@ mod tests {
         a.next_counter
             .store(REJECT_AFTER_COUNTER - 1, Ordering::Relaxed);
         let n = a.seal(Payload::Keepalive, &mut buf).unwrap();
-        assert_eq!(b.open(&buf[..n], &mut out).unwrap(), Payload::Keepalive);
+        assert_eq!(
+            b.open(&buf[..n], &mut out).unwrap().payload,
+            Payload::Keepalive
+        );
 
         for _ in 0..3 {
             assert!(matches!(

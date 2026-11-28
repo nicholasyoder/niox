@@ -17,8 +17,8 @@ use super::{
 };
 use crate::packet::{INIT_LEN, RESPONSE_LEN};
 use crate::{
-    Datagram, Error, Initiation, MAX_DATAGRAM, MAX_PAYLOAD, PROTOCOL_VERSION, Payload, PeerKey,
-    Responded, Session, Timestamp, classify, initiate, respond,
+    Datagram, Error, Initiation, MAX_DATAGRAM, MAX_PAYLOAD, Opened, PROTOCOL_VERSION, Payload,
+    PeerKey, Responded, Session, Timestamp, classify, initiate, respond,
 };
 
 /// Upper bound on one blocking receive, so a lost shutdown wakeup only
@@ -91,7 +91,7 @@ struct PeerState {
     /// The established session, if the peer is up.
     current: Option<Live>,
     /// The session a rekey replaced, still receiving until it expires.
-    previous: Option<(Arc<Session>, Instant)>,
+    previous: Option<Replaced>,
     /// A session this side created by answering an init, waiting for the
     /// peer's first datagram on it to confirm the handshake completed.
     unconfirmed: Option<Unconfirmed>,
@@ -105,7 +105,8 @@ struct PeerState {
     /// The last init answered and the response sent, for answering its
     /// retransmissions.
     answered: Option<Box<([u8; INIT_LEN], [u8; RESPONSE_LEN])>>,
-    /// The source of the last authenticated datagram from this peer.
+    /// Where the peer last sent from: the source of its handshake, or of
+    /// its newest authenticated datagram since.
     seen_at: Option<SocketAddr>,
     /// Inits from this peer ignored in favor of our pending one.
     inits_ignored: u32,
@@ -142,6 +143,15 @@ struct Live {
     last_received: Instant,
     /// When the session was established, for rekeying.
     established: Instant,
+}
+
+struct Replaced {
+    session: Arc<Session>,
+    expires: Instant,
+    /// Whether the peer has been heard on the newer session since. If so,
+    /// it has stopped sending on this one: anything still arriving on it
+    /// is a straggler, whose source says nothing about where the peer is.
+    superseded: bool,
 }
 
 struct Unconfirmed {
@@ -381,8 +391,8 @@ where
             if let Some(unconfirmed) = &state.unconfirmed {
                 deadline = deadline.min(unconfirmed.created + self.timers.dead_after);
             }
-            if let Some((_, expires)) = &state.previous {
-                deadline = deadline.min(*expires);
+            if let Some(replaced) = &state.previous {
+                deadline = deadline.min(replaced.expires);
             }
         }
         deadline
@@ -404,7 +414,7 @@ where
             if state
                 .previous
                 .as_ref()
-                .is_some_and(|(_, expires)| now >= *expires)
+                .is_some_and(|replaced| now >= replaced.expires)
             {
                 trace!(peer = %state.name, "replaced session expired");
                 state.previous = None;
@@ -611,10 +621,10 @@ where
             {
                 return Some((index, Arc::clone(&live.session), Via::Current));
             }
-            if let Some((session, _)) = &s.previous
-                && session.local_index() == receiver_index
+            if let Some(replaced) = &s.previous
+                && replaced.session.local_index() == receiver_index
             {
-                return Some((index, Arc::clone(session), Via::Previous));
+                return Some((index, Arc::clone(&replaced.session), Via::Previous));
             }
             match &s.unconfirmed {
                 Some(u) if u.session.local_index() == receiver_index => {
@@ -628,8 +638,8 @@ where
             return;
         };
 
-        let payload = match session.open(datagram, plaintext) {
-            Ok(payload) => payload,
+        let Opened { payload, newest } = match session.open(datagram, plaintext) {
+            Ok(opened) => opened,
             Err(e) => {
                 if let Some(state) = self.state(index) {
                     trace!(peer = %state.name, %src, "dropped data: {e}");
@@ -658,11 +668,18 @@ where
         // The peer has switched to the new session: the old one need only
         // catch stragglers now.
         if via != Via::Previous
-            && let Some((_, expires)) = &mut state.previous
+            && let Some(replaced) = &mut state.previous
         {
-            *expires = (*expires).min(now + REKEY_GRACE);
+            replaced.expires = replaced.expires.min(now + REKEY_GRACE);
+            replaced.superseded = true;
         }
-        if state.seen_at != Some(src) {
+        // Follow the peer only to where it sent from last. A datagram that
+        // arrives behind a newer one (or on a session the peer has moved
+        // off) may have been captured and resent from elsewhere: following
+        // it would send replies there until the peer's next datagram.
+        let latest = newest
+            && !(via == Via::Previous && state.previous.as_ref().is_some_and(|r| r.superseded));
+        if latest && state.seen_at != Some(src) {
             info!(peer = %state.name, %src, "peer moved to a new address");
             state.seen_at = Some(src);
             lock(&state.shared.route).addr = Some(src);
@@ -718,7 +735,11 @@ where
         if rekey {
             // Until the peer is heard on the new session, it may still be
             // sending on the old one, for as long as it stays alive.
-            state.previous = old.map(|old| (old.session, now + dead_after));
+            state.previous = old.map(|old| Replaced {
+                session: old.session,
+                expires: now + dead_after,
+                superseded: false,
+            });
             debug!(peer = %state.name, "rekeyed");
             return;
         }
@@ -828,7 +849,7 @@ where
                         .is_some_and(|l| l.session.local_index() == index)
                         || s.previous
                             .as_ref()
-                            .is_some_and(|(p, _)| p.local_index() == index)
+                            .is_some_and(|r| r.session.local_index() == index)
                         || s.unconfirmed
                             .as_ref()
                             .is_some_and(|u| u.session.local_index() == index)

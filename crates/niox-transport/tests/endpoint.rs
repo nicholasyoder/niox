@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use niox_config::{PeerAddress, PrivateKey, PublicKey};
 use niox_transport::{
-    Endpoint, EndpointConfig, Event, PROTOCOL_VERSION, PeerError, PeerId, PeerKey, PeerSpec,
-    SendError, Subsystem, Timers, Timestamp, initiate,
+    Endpoint, EndpointConfig, Event, MAX_DATAGRAM, MAX_PAYLOAD, PROTOCOL_VERSION, Payload,
+    PeerError, PeerId, PeerKey, PeerSpec, SendError, Session, Subsystem, Timers, Timestamp,
+    initiate, respond,
 };
 
 const TIMERS: Timers = Timers {
@@ -711,6 +712,119 @@ fn learns_a_peers_address_from_authenticated_traffic() {
     expect(&rb, &Ev::Up(pa));
     round_trip(&ea, pb, &rb, pa, b"found you");
     expect_quiet(&ra, TIMERS.dead_after * 2);
+}
+
+/// Seals `body` on `session` into a datagram.
+fn seal(session: &Session, body: &[u8]) -> Vec<u8> {
+    let mut buf = [0; MAX_DATAGRAM];
+    let n = session
+        .seal(Payload::Data(Subsystem::Km, body), &mut buf)
+        .unwrap();
+    buf[..n].to_vec()
+}
+
+/// Waits for `body` to arrive on `socket`, sealed on `session`, skipping
+/// anything else (keepalives, other sessions' datagrams).
+fn receive(socket: &UdpSocket, session: &Session, body: &[u8]) {
+    socket.set_read_timeout(Some(WAIT)).unwrap();
+    let (mut buf, mut out) = ([0; 2048], [0; MAX_PAYLOAD]);
+    loop {
+        let len = socket.recv(&mut buf).expect("the reply didn't arrive");
+        if session
+            .open(&buf[..len], &mut out)
+            .is_ok_and(|o| o.payload == Payload::Data(Subsystem::Km, body))
+        {
+            return;
+        }
+    }
+}
+
+/// Asserts `socket` receives nothing for a while.
+fn nothing_arrives(socket: &UdpSocket) {
+    socket.set_read_timeout(Some(TIMERS.keepalive * 4)).unwrap();
+    let mut buf = [0; 2048];
+    assert!(
+        socket.recv(&mut buf).is_err(),
+        "replies followed a stale datagram"
+    );
+}
+
+#[test]
+fn replies_follow_only_a_peers_newest_datagram() {
+    // B is played by hand, so the test can hold its datagrams back and
+    // send them from anywhere. Long timers keep A from rekeying or giving
+    // up while it does.
+    let timers = Timers {
+        dead_after: Duration::from_secs(30),
+        ..TIMERS
+    };
+    let (a, b) = (Node::new(), Node::new());
+    let (ea, ra) = a.start_with(timers, vec![b.spec("b")]);
+    let pb = ea.peer_id("b").unwrap();
+    let home = b.socket();
+    let elsewhere = UdpSocket::bind("127.0.0.1:0").unwrap();
+
+    home.set_read_timeout(Some(WAIT)).unwrap();
+    let mut buf = [0; 2048];
+    let (len, from) = home.recv_from(&mut buf).unwrap();
+    assert_eq!(buf[1], 1, "expected A's init");
+    let old = respond(&b.key, &b.to(&a), &buf[..len], 0x0B01, None, None).unwrap();
+    home.send_to(&old.datagram, from).unwrap();
+    let old = old.session;
+    expect(&ra, &Ev::Up(pb));
+
+    // A datagram held back behind a newer one, then sent from elsewhere:
+    // A takes it, but keeps replying home.
+    let held = seal(&old, b"held");
+    home.send_to(&seal(&old, b"newer"), a.addr()).unwrap();
+    expect(&ra, &Ev::Data(pb, Subsystem::Km, b"newer".to_vec()));
+    elsewhere.send_to(&held, a.addr()).unwrap();
+    expect(&ra, &Ev::Data(pb, Subsystem::Km, b"held".to_vec()));
+    ea.send(pb, Subsystem::Km, b"reply").unwrap();
+    receive(&home, &old, b"reply");
+    nothing_arrives(&elsewhere);
+
+    // B rekeys, holding back the last datagram on the old session until
+    // it has been heard on the new one. From elsewhere, that one moves
+    // nothing either.
+    let held = seal(&old, b"last on the old session");
+    let mut init = initiate(
+        &b.key,
+        &b.to(&a),
+        0x0B02,
+        Timestamp::now(),
+        Some(old.remote_index()),
+    )
+    .unwrap();
+    home.send_to(init.datagram(), a.addr()).unwrap();
+    let new = loop {
+        let len = home.recv(&mut buf).unwrap();
+        if let Ok(session) = init.complete(&buf[..len]) {
+            break session;
+        }
+    };
+    assert!(new.continues());
+    home.send_to(&seal(&new, b"on the new session"), a.addr())
+        .unwrap();
+    expect(
+        &ra,
+        &Ev::Data(pb, Subsystem::Km, b"on the new session".to_vec()),
+    );
+    elsewhere.send_to(&held, a.addr()).unwrap();
+    expect(
+        &ra,
+        &Ev::Data(pb, Subsystem::Km, b"last on the old session".to_vec()),
+    );
+    ea.send(pb, Subsystem::Km, b"reply").unwrap();
+    receive(&home, &new, b"reply");
+    nothing_arrives(&elsewhere);
+
+    // The peer's newest datagram from elsewhere is a move, which replies
+    // follow.
+    elsewhere.send_to(&seal(&new, b"moved"), a.addr()).unwrap();
+    expect(&ra, &Ev::Data(pb, Subsystem::Km, b"moved".to_vec()));
+    ea.send(pb, Subsystem::Km, b"reply").unwrap();
+    receive(&elsewhere, &new, b"reply");
 }
 
 #[test]
