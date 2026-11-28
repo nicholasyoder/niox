@@ -4,14 +4,17 @@
 //!
 //! | kind      | layout after the kind byte                                    |
 //! |-----------|---------------------------------------------------------------|
-//! | 1 frame   | seq (4), then 1..=[`MAX_FRAME_EVENTS`] × { type (2), code (2), value (4) } |
-//! | 2 caps    | generation (4), capabilities (below)                          |
-//! | 3 caps ack| generation (4)                                                |
+//! | 1 frame   | class (1), seq (4), then 1..=[`MAX_FRAME_EVENTS`] × { type (2), code (2), value (4) } |
+//! | 2 caps    | class (1), generation (4), capabilities (below)               |
+//! | 3 caps ack| class (1), generation (4)                                     |
+//!
+//! `class` is the [`DeviceClass`] the message is about: which of the
+//! client's virtual devices it plays into, creates, or acknowledges.
 //!
 //! A frame is one evdev frame: the events between two `SYN_REPORT`s, not
 //! including the `SYN_REPORT` itself, which the receiver appends when it
-//! plays the frame. `seq` counts frames per session (see
-//! [`crate::ClientKm`] for how stale frames are handled).
+//! plays the frame. `seq` counts frames per session, across every class
+//! (see [`crate::ClientKm`] for how stale frames are handled).
 //!
 //! Capabilities are encoded as bitmaps, the way the kernel stores them,
 //! so even a full keyboard's key set takes under 100 bytes:
@@ -24,12 +27,13 @@
 //!   resolution (4 each).
 
 use crate::caps::{ABS_LIMIT, AbsInfo, CODE_LIMIT, Capabilities, PROP_LIMIT, TYPE_LIMIT};
+use crate::class::DeviceClass;
 use crate::event::{EV_ABS, InputEvent};
 
 /// The largest KM message, so it fits one transport datagram.
 pub const MAX_MESSAGE: usize = niox_transport::MAX_BODY;
 
-const FRAME_HEADER: usize = 1 + 4;
+const FRAME_HEADER: usize = 1 + 1 + 4;
 const EVENT_LEN: usize = 8;
 
 /// The most events one frame message holds. Frames longer than this
@@ -43,13 +47,21 @@ const KIND_CAPS_ACK: u8 = 3;
 /// A KM message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    /// Host → client: one frame of input to play.
-    Frame { seq: u32, events: Vec<InputEvent> },
-    /// Host → client: the capabilities the client's virtual device needs.
+    /// Host → client: one frame of input to play into `class`'s device.
+    Frame {
+        class: DeviceClass,
+        seq: u32,
+        events: Vec<InputEvent>,
+    },
+    /// Host → client: the capabilities `class`'s virtual device needs.
     /// Resent until acknowledged.
-    Capabilities { generation: u32, caps: Capabilities },
+    Capabilities {
+        class: DeviceClass,
+        generation: u32,
+        caps: Capabilities,
+    },
     /// Client → host: acknowledges [`Message::Capabilities`].
-    CapabilitiesAck { generation: u32 },
+    CapabilitiesAck { class: DeviceClass, generation: u32 },
 }
 
 /// Why a message couldn't be encoded or decoded.
@@ -72,11 +84,12 @@ impl Message {
     pub fn encode(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {
         let start = buf.len();
         match self {
-            Message::Frame { seq, events } => {
+            Message::Frame { class, seq, events } => {
                 if events.is_empty() || events.len() > MAX_FRAME_EVENTS {
                     return Err(WireError::FrameSize(events.len()));
                 }
                 buf.push(KIND_FRAME);
+                buf.push(class.to_byte());
                 buf.extend_from_slice(&seq.to_be_bytes());
                 for ev in events {
                     buf.extend_from_slice(&ev.kind.to_be_bytes());
@@ -84,13 +97,19 @@ impl Message {
                     buf.extend_from_slice(&ev.value.to_be_bytes());
                 }
             }
-            Message::Capabilities { generation, caps } => {
+            Message::Capabilities {
+                class,
+                generation,
+                caps,
+            } => {
                 buf.push(KIND_CAPS);
+                buf.push(class.to_byte());
                 buf.extend_from_slice(&generation.to_be_bytes());
                 encode_caps(caps, buf);
             }
-            Message::CapabilitiesAck { generation } => {
+            Message::CapabilitiesAck { class, generation } => {
                 buf.push(KIND_CAPS_ACK);
+                buf.push(class.to_byte());
                 buf.extend_from_slice(&generation.to_be_bytes());
             }
         }
@@ -116,6 +135,7 @@ impl Message {
         let mut r = Reader(rest);
         let msg = match kind {
             KIND_FRAME => {
+                let class = r.class().ok_or(WireError::Malformed("frame"))?;
                 let seq = r.u32().ok_or(WireError::Malformed("frame"))?;
                 let body = r.0;
                 if body.len() % EVENT_LEN != 0 {
@@ -136,16 +156,22 @@ impl Message {
                     }
                     events.push(ev);
                 }
-                Message::Frame { seq, events }
+                Message::Frame { class, seq, events }
             }
             KIND_CAPS => {
+                let class = r.class().ok_or(WireError::Malformed("capabilities"))?;
                 let generation = r.u32().ok_or(WireError::Malformed("capabilities"))?;
                 let caps = decode_caps(&mut r).ok_or(WireError::Malformed("capabilities"))?;
-                Message::Capabilities { generation, caps }
+                Message::Capabilities {
+                    class,
+                    generation,
+                    caps,
+                }
             }
             KIND_CAPS_ACK => {
+                let class = r.class().ok_or(WireError::Malformed("capabilities ack"))?;
                 let generation = r.u32().ok_or(WireError::Malformed("capabilities ack"))?;
-                Message::CapabilitiesAck { generation }
+                Message::CapabilitiesAck { class, generation }
             }
             other => return Err(WireError::UnknownKind(other)),
         };
@@ -260,7 +286,7 @@ fn decode_caps(r: &mut Reader<'_>) -> Option<Capabilities> {
 pub fn capabilities_len(caps: &Capabilities) -> usize {
     let mut buf = Vec::new();
     encode_caps(caps, &mut buf);
-    1 + 4 + buf.len()
+    1 + 1 + 4 + buf.len()
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -277,6 +303,10 @@ impl<'a> Reader<'a> {
 
     fn u8(&mut self) -> Option<u8> {
         self.take(1).map(|b| b[0])
+    }
+
+    fn class(&mut self) -> Option<DeviceClass> {
+        DeviceClass::from_byte(self.u8()?)
     }
 
     fn u16(&mut self) -> Option<u16> {
@@ -348,6 +378,7 @@ mod tests {
     #[test]
     fn frame_round_trip() {
         round_trip(Message::Frame {
+            class: DeviceClass::Absolute(3),
             seq: 0xdead_beef,
             events: vec![
                 InputEvent::new(EV_MSC, 4, 0x700e3),
@@ -357,6 +388,7 @@ mod tests {
             ],
         });
         let max = Message::Frame {
+            class: DeviceClass::Pointer,
             seq: 1,
             events: vec![InputEvent::new(EV_REL, 0, i32::MIN); MAX_FRAME_EVENTS],
         };
@@ -367,11 +399,13 @@ mod tests {
     #[test]
     fn frame_limits() {
         let empty = Message::Frame {
+            class: DeviceClass::Keyboard,
             seq: 0,
             events: vec![],
         };
         assert_eq!(empty.to_bytes(), Err(WireError::FrameSize(0)));
         let over = Message::Frame {
+            class: DeviceClass::Keyboard,
             seq: 0,
             events: vec![InputEvent::key(30, 1); MAX_FRAME_EVENTS + 1],
         };
@@ -380,7 +414,7 @@ mod tests {
             Err(WireError::FrameSize(MAX_FRAME_EVENTS + 1))
         );
         assert_eq!(
-            Message::decode(&[KIND_FRAME, 0, 0, 0, 1]),
+            Message::decode(&[KIND_FRAME, 0, 0, 0, 0, 1]),
             Err(WireError::FrameSize(0))
         );
     }
@@ -388,7 +422,7 @@ mod tests {
     #[test]
     fn frame_rejects_boundaries() {
         for code in [SYN_REPORT, SYN_DROPPED] {
-            let mut bytes = vec![KIND_FRAME, 0, 0, 0, 1];
+            let mut bytes = vec![KIND_FRAME, 0, 0, 0, 0, 1];
             bytes.extend_from_slice(&EV_SYN.to_be_bytes());
             bytes.extend_from_slice(&code.to_be_bytes());
             bytes.extend_from_slice(&0i32.to_be_bytes());
@@ -399,11 +433,13 @@ mod tests {
     #[test]
     fn caps_round_trip() {
         round_trip(Message::Capabilities {
+            class: DeviceClass::Keyboard,
             generation: 7,
             caps: Capabilities::new(),
         });
         let caps = full_caps();
         let msg = Message::Capabilities {
+            class: DeviceClass::Absolute(0),
             generation: u32::MAX,
             caps: caps.clone(),
         };
@@ -418,6 +454,7 @@ mod tests {
             caps.insert_abs(code, AbsInfo::default()).unwrap();
         }
         let msg = Message::Capabilities {
+            class: DeviceClass::Absolute(0),
             generation: 1,
             caps: caps.clone(),
         };
@@ -431,7 +468,7 @@ mod tests {
 
     #[test]
     fn caps_rejects_bad_encodings() {
-        let header = [KIND_CAPS, 0, 0, 0, 1, 0, 0, 0, 0];
+        let header = [KIND_CAPS, 0, 0, 0, 0, 1, 0, 0, 0, 0];
         let decode = |tail: &[u8]| Message::decode(&[&header[..], tail].concat());
 
         assert!(decode(&[0]).is_ok());
@@ -449,8 +486,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_classes() {
+        let bad = 2 + crate::class::MAX_ABSOLUTE;
+        let frame = [KIND_FRAME, bad, 0, 0, 0, 1, 0, 1, 0, 30, 0, 0, 0, 1];
+        assert_eq!(Message::decode(&frame), Err(WireError::Malformed("frame")));
+        let ack = [KIND_CAPS_ACK, bad, 0, 0, 0, 1];
+        assert_eq!(
+            Message::decode(&ack),
+            Err(WireError::Malformed("capabilities ack"))
+        );
+        let mut ok = frame;
+        ok[1] = bad - 1;
+        assert!(Message::decode(&ok).is_ok());
+    }
+
+    #[test]
     fn ack_round_trip_and_unknown_kind() {
-        round_trip(Message::CapabilitiesAck { generation: 3 });
+        round_trip(Message::CapabilitiesAck {
+            class: DeviceClass::Pointer,
+            generation: 3,
+        });
         assert_eq!(Message::decode(&[]), Err(WireError::Empty));
         assert_eq!(Message::decode(&[9]), Err(WireError::UnknownKind(9)));
     }

@@ -4,7 +4,13 @@
 use crate::Error;
 
 /// Stamped on every datagram. A receiver drops any other version.
-pub const PROTOCOL_VERSION: u8 = 1;
+///
+/// It versions everything peers say to each other, including the
+/// subsystems' bodies (KM's messages, audio's packets), so it's bumped
+/// whenever any of them changes incompatibly: an older nioxd then never
+/// gets a session with a newer one, instead of misreading it. 2: KM
+/// messages name a device class.
+pub const PROTOCOL_VERSION: u8 = 2;
 
 /// The largest datagram niox sends or accepts: the IPv6 minimum MTU, so
 /// datagrams are never fragmented.
@@ -192,9 +198,11 @@ mod tests {
             ));
         }
 
-        let mut d = datagram(TYPE_INIT, INIT_LEN);
-        d[0] = 2;
-        assert!(matches!(classify(&d), Err(Error::Version(2))));
+        for version in [0, PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
+            let mut d = datagram(TYPE_INIT, INIT_LEN);
+            d[0] = version;
+            assert!(matches!(classify(&d), Err(Error::Version(v)) if v == version));
+        }
 
         for reserved in [2, 3] {
             let mut d = datagram(TYPE_INIT, INIT_LEN);

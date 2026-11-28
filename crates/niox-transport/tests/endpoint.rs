@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use niox_config::{PeerAddress, PrivateKey, PublicKey};
 use niox_transport::{
-    Endpoint, EndpointConfig, Event, PeerError, PeerId, PeerSpec, SendError, Subsystem, Timers,
-    Timestamp, initiate,
+    Endpoint, EndpointConfig, Event, PROTOCOL_VERSION, PeerError, PeerId, PeerSpec, SendError,
+    Subsystem, Timers, Timestamp, initiate,
 };
 
 const TIMERS: Timers = Timers {
@@ -467,9 +467,14 @@ fn strangers_get_no_reply() {
         .set_read_timeout(Some(Duration::from_millis(300)))
         .unwrap();
     let init = initiate(&stranger.key, &a.public(), 1, Timestamp::now()).unwrap();
-    let mut data = vec![1, 3, 0, 0];
+    let mut data = vec![PROTOCOL_VERSION, 3, 0, 0];
     data.extend_from_slice(&[0xEE; 40]);
-    for d in [init.datagram(), b"hello", &[1, 1, 0, 0], &data] {
+    for d in [
+        init.datagram(),
+        b"hello",
+        &[PROTOCOL_VERSION, 1, 0, 0],
+        &data,
+    ] {
         probe.send_to(d, a.addr()).unwrap();
     }
     let mut buf = [0; 2048];

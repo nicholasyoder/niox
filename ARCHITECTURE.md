@@ -228,7 +228,10 @@ user session.
   Per-packet cost is microseconds of CPU time with zero added round-trips.
 - **Wire format** (`niox-transport`; full table in its crate docs):
   datagrams of at most 1280 bytes (the IPv6 minimum MTU) with a
-  version/type prefix. A two-message KK handshake exchanges each side's
+  version/type prefix. The version (also in the handshake's prologue)
+  covers the subsystems' bodies too, so it's bumped when KM's or audio's
+  messages change incompatibly, and mismatched peers never get a
+  session. A two-message KK handshake exchanges each side's
   session index; the init also carries a timestamp, and a responder only
   accepts an init newer than the last one it accepted from that peer, so
   a captured init can't be replayed. Data datagrams carry the receiver's
@@ -271,13 +274,28 @@ user session.
     a stale press could leave a key stuck down, and a stale motion is
     worthless, while a release can only un-stick a key. Lost frames are
     never resent.
-  - *Capabilities.* The host sends the union of its captured devices'
-    capabilities (event codes as bitmaps, absolute-axis ranges, input
-    properties) to each client when its session comes up and whenever
-    they change, resending with backoff (250ms doubling to 2s) until
-    acknowledged. A client recreates its virtual device only if the
+  - *Device classes.* Input plays into one virtual device per class:
+    every keyboard shares one, every relative pointer shares one, and
+    each absolute device (touchpad, tablet, touchscreen, a VM's absolute
+    mouse) gets its own, up to 16 (identical ones, like the same device
+    plugged back in, share one). Anything with an absolute axis is
+    absolute, then anything with a relative axis or mouse button is a
+    pointer, and the rest are keyboards. Capabilities are unioned only
+    within a class: one device carrying a touchpad's `ABS_MT_*`,
+    `BTN_TOOL_FINGER`, and `INPUT_PROP_BUTTONPAD` alongside a keyboard
+    and mouse is classified by libinput as a touchpad, which then drops
+    its keys and relative motion, and absolute ranges from different
+    devices would widen each other. Every KM message names its class.
+  - *Capabilities.* The host sends each class's union of its captured
+    devices' capabilities (event codes as bitmaps, absolute-axis ranges,
+    input properties) to each client when its session comes up and
+    whenever they change, resending with backoff (250ms doubling to 2s)
+    until acknowledged; each class has its own generation and
+    acknowledgment. The keyboard and pointer classes are always sent,
+    even empty. A client recreates a class's virtual device only if its
     capabilities grew, and keeps the union. A client joins the focus
-    cycle once it has acknowledged capabilities in the current session.
+    cycle once it has acknowledged every class in the current session; a
+    class added later (a touchpad plugged in) doesn't take it out.
   - *Focus.* The hotkey state machine is NKMS's, with two fixes (see
     `niox_km::Switcher`). Focus cycles host → each ready client in config
     order → host, tracked by identity so clients joining and leaving
@@ -290,8 +308,9 @@ user session.
     the session drops.
   - *Devices* (`niox_km::device`). Keyboards and mice are found by
     NKMS's heuristic (`BTN_LEFT`, or both `KEY_A` and `KEY_Z`), skipping
-    niox's own `niox virtual input` devices, and each is grabbed
-    exclusively with its own capture thread. Before grabbing, capture
+    niox's own `niox virtual …` devices, and each is grabbed
+    exclusively with its own capture thread, which tags its frames with
+    the device's class. Before grabbing, capture
     waits (bounded) for held keys to be released, since a grab swallows
     their releases and would leave them stuck down locally. Capabilities
     cover only what uinput replays: keys, relative and absolute axes,
@@ -310,15 +329,17 @@ user session.
     grabs its keyboards and mice (playing them on a local passthrough
     device while focus is home). A devices thread grabs each at startup
     and as it's plugged in, starting it with no devices at all if need
-    be. The capabilities sent to clients, and the passthrough device's,
-    are the union of every device seen since startup, so they only grow;
-    a device that adds something recreates the passthrough device and
-    resends capabilities, and an unplugged device changes nothing. The
+    be. Each class's capabilities, sent to clients and used for that
+    class's passthrough device, are the union of every device in the
+    class seen since startup, so they only grow; a device that adds
+    something recreates its class's passthrough device and resends that
+    class's capabilities, and an unplugged device changes nothing. The
     new passthrough device is built, and the old one destroyed, outside
     the lock the capture threads share, so input keeps flowing while it's
     replaced. For
     `host` peers it creates
-    a virtual device per host once that host's capabilities arrive. A
+    a virtual device per host and class once that class's capabilities
+    arrive. A
     machine can be both. On the host, each capture thread runs read →
     hotkey/focus → encrypt → send under one lock shared with the
     transport handler and a timer thread (capabilities resends), so

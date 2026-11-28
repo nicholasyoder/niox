@@ -3,13 +3,14 @@
 //!
 //! - [`discover`] lists the devices that look like keyboards or mice (as
 //!   NKMS decides it), never including niox's own virtual devices, and
-//!   [`union_capabilities`] combines what they can produce.
+//!   [`classify`] combines what they can produce, per
+//!   [`DeviceClass`](crate::DeviceClass).
 //! - [`Capture`] waits for keys to be released, grabs a device exclusively,
 //!   and delivers its events one frame at a time. A `SYN_DROPPED` is
 //!   recovered from by comparing against the kernel's key state, so a lost
 //!   release can't leave a key stuck down.
-//! - [`VirtualDevice`] is a uinput device created from [`Capabilities`](crate::Capabilities)
-//!   that plays frames.
+//! - [`VirtualDevice`] is a uinput device for one class, created from
+//!   [`Capabilities`](crate::Capabilities), that plays frames.
 //! - [`Monitor`] reports input device nodes as they're plugged in and
 //!   unplugged, from the kernel's uevents.
 //! - [`Stop`] is a shutdown signal every device loop watches. A
@@ -32,14 +33,15 @@ use std::io;
 use std::path::PathBuf;
 
 pub use capture::{Capture, CaptureEnd};
-pub use discover::{InputDevice, discover, union_capabilities};
+pub use discover::{InputDevice, classify, discover};
 pub use monitor::{Monitor, MonitorEvent};
 pub use stop::{Stop, StopGuard};
 pub use virt::VirtualDevice;
 
-/// The name of every uinput device niox creates. Discovery skips devices
-/// with this name, so niox never captures its own output.
-pub const VIRTUAL_DEVICE_NAME: &str = "niox virtual input";
+/// How the name of every uinput device niox creates starts (the rest is
+/// its [`DeviceClass`](crate::DeviceClass)). Discovery skips devices
+/// named so, so niox never captures its own output.
+pub const VIRTUAL_DEVICE_PREFIX: &str = "niox virtual ";
 
 /// A device operation that failed. Each variant names the device involved
 /// and carries the OS error as its source.

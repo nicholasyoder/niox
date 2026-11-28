@@ -6,12 +6,15 @@ use evdev::{
     PropType, RelativeAxisCode, SwitchCode, UinputAbsSetup,
 };
 
-use super::{DeviceError, VIRTUAL_DEVICE_NAME};
+use super::{DeviceError, VIRTUAL_DEVICE_PREFIX};
 use crate::caps::Capabilities;
+use crate::class::DeviceClass;
 use crate::event::{EV_KEY, EV_MSC, EV_REL, EV_SW, InputEvent};
 
-/// A uinput device that plays frames. The kernel destroys it when this is
-/// dropped (its file descriptor closes), releasing anything held on it.
+/// A uinput device that plays frames for one [`DeviceClass`], named for
+/// it (`niox virtual keyboard`, `niox virtual pointer`, `niox virtual
+/// absolute 1`, ...). The kernel destroys it when this is dropped (its
+/// file descriptor closes), releasing anything held on it.
 #[derive(Debug)]
 pub struct VirtualDevice {
     dev: Uinput,
@@ -20,14 +23,18 @@ pub struct VirtualDevice {
 }
 
 impl VirtualDevice {
-    /// Creates a device that can emit everything in `caps`. Event types a
-    /// uinput device can't be set up for here (LEDs, sounds, force
+    /// Creates `class`'s device, able to emit everything in `caps`. Event
+    /// types a uinput device can't be set up for here (LEDs, sounds, force
     /// feedback, `EV_REP`) are ignored.
-    pub fn create(caps: &Capabilities) -> Result<Self, DeviceError> {
-        let id = InputId::new(BusType::BUS_VIRTUAL, 0x6e78, 0x0001, 1);
+    pub fn create(class: DeviceClass, caps: &Capabilities) -> Result<Self, DeviceError> {
+        // The product id tells the classes apart too, for udev rules and
+        // libinput quirks.
+        let product = 1 + u16::from(class.to_byte());
+        let id = InputId::new(BusType::BUS_VIRTUAL, 0x6e78, product, 1);
+        let name = format!("{VIRTUAL_DEVICE_PREFIX}{class}");
         let mut builder = Uinput::builder()
             .map_err(DeviceError::Create)?
-            .name(VIRTUAL_DEVICE_NAME)
+            .name(&name)
             .input_id(id);
         for (kind, codes) in caps.types() {
             let codes = codes.iter().copied();

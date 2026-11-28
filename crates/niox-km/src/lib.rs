@@ -8,6 +8,9 @@
 //! - [`wire`]: KM messages, carried as `Subsystem::Km` transport payloads.
 //!   Each evdev frame (the events up to a `SYN_REPORT`) travels as one
 //!   datagram, so a frame is never split or reordered internally.
+//! - [`DeviceClass`]: which of a client's virtual devices (keyboard,
+//!   relative pointer, or one per absolute device) a captured device's
+//!   input plays into. Capabilities are unioned only within a class.
 //! - [`Switcher`]: the focus-switch hotkey, ported from NKMS.
 //! - [`FocusRing`]: cycling focus over the host and its clients as they
 //!   come and go.
@@ -19,6 +22,7 @@
 //!   mice, and playing frames into a uinput device.
 
 mod caps;
+mod class;
 mod client;
 #[cfg(target_os = "linux")]
 pub mod device;
@@ -30,6 +34,7 @@ mod hotkey;
 pub mod wire;
 
 pub use caps::{AbsInfo, Capabilities, CapsError};
+pub use class::{DeviceClass, DeviceKind, MAX_ABSOLUTE, add_device, class_for};
 pub use client::{ClientKm, ClientOutput};
 pub use event::*;
 pub use focus::{FocusRing, Target, Unavailable};

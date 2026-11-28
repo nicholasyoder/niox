@@ -81,21 +81,7 @@ came from is named in parentheses.
 
 - [x] **Verify the unioned virtual device on a touchpad host** — confirmed with a uinput clickpad (`tools/testvm/fake-touchpad.py`) on the host VM: `niox virtual input` on host and client turns `ID_INPUT_TOUCHPAD` (no `ID_INPUT_MOUSE`), libinput `pointer gesture` with no keyboard, 1524x1638 mm, and libinput drops all its keys and relative motion though evdev still gets them. (KM-1, high.)
 
-- [ ] **KM: one virtual device per device class** — only if the item
-  above, "Verify the unioned virtual device on a touchpad host",
-  confirms the problem; otherwise check this off as not needed.
-  The host's passthrough device and each client's virtual device union
-  every captured device's capabilities, so a touchpad's `ABS_MT_*`,
-  `BTN_TOOL_FINGER`, and `INPUT_PROP_BUTTONPAD` would make libinput
-  treat the keyboard and mouse sharing it as a touchpad, and absolute
-  ranges widen across devices. Make one virtual device per class
-  (keyboard; relative pointer; each absolute device), unioning only
-  within a class, and give the caps message and each frame a
-  device-class byte. That's a KM wire change, so bump its protocol
-  version. (KM-1.)
-  *Verification*: on a host with a real or uinput-faked touchpad,
-  typing, mouse motion, and the touchpad all work on the host and on a
-  client, and `libinput list-devices` shows one device per class.
+- [x] **KM: one virtual device per device class** — `DeviceClass` (keyboard, relative pointer, each distinct absolute device up to 16) with capabilities unioned only within a class, a class byte on every KM message and per-class generations and acks, `niox virtual keyboard`/`pointer`/`absolute N` devices on host and client, and transport `PROTOCOL_VERSION` 2 (prologue v2) for the wire change. (KM-1.)
 
 - [ ] **Transport: init MAC and rate limit** — a handshake init names no
   peer, so the driver trial-decrypts it against every peer, two DHs

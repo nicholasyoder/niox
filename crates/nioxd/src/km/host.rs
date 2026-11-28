@@ -3,6 +3,7 @@
 //! the focused client (or play them on this machine's own passthrough
 //! device).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -12,10 +13,13 @@ use anyhow::Context as _;
 use niox_config::Hotkey;
 use niox_ipc::{self as ipc, Publisher};
 use niox_km::device::{
-    Capture, CaptureEnd, InputDevice, Monitor, MonitorEvent, Stop, VirtualDevice, discover,
-    union_capabilities,
+    Capture, CaptureEnd, InputDevice, Monitor, MonitorEvent, Stop, VirtualDevice, classify,
+    discover,
 };
-use niox_km::{Capabilities, HostKm, HostOutput, Message, Target, Unavailable};
+use niox_km::{
+    Capabilities, DeviceClass, HostKm, HostOutput, MAX_ABSOLUTE, Message, Target, Unavailable,
+    class_for,
+};
 use niox_transport::{Event, Handle, PeerId};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -36,9 +40,9 @@ const TICK: Duration = Duration::from_millis(100);
 #[derive(Debug)]
 pub struct State {
     km: HostKm<PeerId>,
-    /// Plays input on this machine while it has focus. Absent while there
-    /// are no devices to capture.
-    local: Option<VirtualDevice>,
+    /// Play input on this machine while it has focus, one per device
+    /// class. A class has none while it has no devices to capture.
+    local: BTreeMap<DeviceClass, VirtualDevice>,
     out: Vec<HostOutput<PeerId>>,
     buf: Vec<u8>,
     publisher: Publisher,
@@ -55,8 +59,8 @@ impl State {
         let mut out = std::mem::take(&mut self.out);
         for output in out.drain(..) {
             match output {
-                HostOutput::Local(events) => {
-                    if let Some(local) = &mut self.local
+                HostOutput::Local { class, events } => {
+                    if let Some(local) = self.local.get_mut(&class)
                         && let Err(e) = local.play(&events)
                     {
                         warn!("{:#}", anyhow::Error::from(e));
@@ -78,10 +82,11 @@ impl State {
         self.out = out;
     }
 
-    /// Grows the capabilities sent to clients, and the passthrough
-    /// device's, to cover a newly captured device. They never shrink, so a
-    /// device unplugged and plugged back in changes nothing. Returns
-    /// `false` if the device can't be used.
+    /// Grows the capabilities of the device class a newly captured device
+    /// belongs in, sent to clients and used for that class's passthrough
+    /// device, to cover it. They never shrink, so a device unplugged and
+    /// plugged back in changes nothing. Returns the device's class, or
+    /// `None` if it can't be used.
     ///
     /// The new passthrough device is built, and the old one destroyed,
     /// without the lock held, since every capture thread needs it for each
@@ -89,28 +94,41 @@ impl State {
     /// down (around 15 ms on a test VM), and creating one is a round trip
     /// too. Only the devices thread changes the capabilities, so they
     /// can't change while it's unlocked.
-    fn add_capabilities(state: &Mutex<Self>, handle: &Handle, caps: &Capabilities) -> bool {
-        let union = {
+    fn add_capabilities(
+        state: &Mutex<Self>,
+        handle: &Handle,
+        caps: &Capabilities,
+    ) -> Option<DeviceClass> {
+        let (class, union) = {
             let s = lock(state);
-            let mut union = s.km.capabilities().clone();
+            let classes = s.km.capabilities();
+            let Some(class) = class_for(classes, caps) else {
+                error!(
+                    "can't use a new input device: all {MAX_ABSOLUTE} absolute devices are taken"
+                );
+                return None;
+            };
+            let have = classes.get(&class);
+            let mut union = have.cloned().unwrap_or_default();
             union.union_with(caps);
-            if union == *s.km.capabilities() {
-                return true;
+            if have == Some(&union) {
+                return Some(class);
             }
-            union
+            (class, union)
         };
-        let dev = VirtualDevice::create(&union)
+        let dev = VirtualDevice::create(class, &union)
             .map_err(|e| {
                 warn!(
                     "{:#}",
-                    anyhow::Error::from(e).context("recreating the passthrough device")
+                    anyhow::Error::from(e)
+                        .context(format!("recreating the passthrough {class} device"))
                 );
             })
             .ok();
         let mut s = lock(state);
         let mut result = Ok(());
         s.step(handle, |km, out| {
-            result = km.set_capabilities(union, Instant::now(), out);
+            result = km.set_capabilities(class, union, Instant::now(), out);
         });
         if let Err(e) = result {
             drop(s);
@@ -118,17 +136,17 @@ impl State {
                 "{:#}",
                 anyhow::Error::from(e).context("can't use a new input device")
             );
-            return false;
+            return None;
         }
         let old = dev.and_then(|dev| {
             // Destroying the old device releases anything held on it.
-            s.km.local_device_replaced();
-            s.local.replace(dev)
+            s.km.local_device_replaced(class);
+            s.local.insert(class, dev)
         });
         drop(s);
         drop(old);
-        info!("input capabilities grew; updating clients");
-        true
+        info!(%class, "input capabilities grew; updating clients");
+        Some(class)
     }
 
     pub fn is_ready(&self, peer: PeerId) -> bool {
@@ -218,13 +236,14 @@ impl Host {
         for dev in &devices {
             info!(path = %dev.path().display(), name = dev.name(), "found input device");
         }
-        let caps = union_capabilities(&devices);
-        let km = HostKm::new(hotkey, [], caps.clone())?;
-        let local = if caps.is_empty() {
-            None
-        } else {
-            Some(VirtualDevice::create(&caps).context("creating the passthrough device")?)
-        };
+        let classes = classify(&devices);
+        let mut local = BTreeMap::new();
+        for (&class, caps) in &classes {
+            let dev = VirtualDevice::create(class, caps)
+                .with_context(|| format!("creating the passthrough {class} device"))?;
+            local.insert(class, dev);
+        }
+        let km = HostKm::new(hotkey, [], classes)?;
         Ok(Self {
             state: Arc::new(Mutex::new(State {
                 km,
@@ -432,9 +451,10 @@ impl Devices {
     /// Makes sure clients can play what `dev` produces, then starts
     /// capturing it.
     fn add(&mut self, dev: InputDevice) {
-        if !State::add_capabilities(&self.state, &self.handle, &dev.capabilities()) {
+        let Some(class) = State::add_capabilities(&self.state, &self.handle, &dev.capabilities())
+        else {
             return;
-        }
+        };
         let path = dev.path().to_owned();
         let name = format!(
             "capture {}",
@@ -444,7 +464,7 @@ impl Devices {
         let (stop, fatal) = (self.stop.clone(), self.fatal.clone());
         match thread::Builder::new()
             .name(name)
-            .spawn(move || capture(dev, &state, &handle, &stop, &fatal))
+            .spawn(move || capture(dev, class, &state, &handle, &stop, &fatal))
         {
             Ok(thread) => {
                 // Forget threads that have finished.
@@ -459,9 +479,16 @@ impl Devices {
     }
 }
 
-/// One device's capture thread: grab, then feed every frame to the KM
-/// state until `stop` triggers or the device goes away.
-fn capture(dev: InputDevice, state: &Mutex<State>, handle: &Handle, stop: &Stop, fatal: &Stop) {
+/// One device's capture thread: grab, then feed every frame (as `class`)
+/// to the KM state until `stop` triggers or the device goes away.
+fn capture(
+    dev: InputDevice,
+    class: DeviceClass,
+    state: &Mutex<State>,
+    handle: &Handle,
+    stop: &Stop,
+    fatal: &Stop,
+) {
     let _fatal_on_panic = fatal.panic_guard();
     let path = dev.path().to_owned();
     let mut capture = match Capture::grab(dev, SETTLE, stop) {
@@ -471,9 +498,9 @@ fn capture(dev: InputDevice, state: &Mutex<State>, handle: &Handle, stop: &Stop,
             return;
         }
     };
-    info!(path = %path.display(), name = capture.name(), "grabbed");
+    info!(path = %path.display(), name = capture.name(), %class, "grabbed");
     let end = capture.run(stop, |frame| {
-        lock(state).step(handle, |km, out| km.process_frame(frame, out));
+        lock(state).step(handle, |km, out| km.process_frame(class, frame, out));
     });
     match end {
         Ok(CaptureEnd::Stopped) => debug!(path = %path.display(), "released"),

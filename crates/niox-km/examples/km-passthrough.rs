@@ -1,5 +1,6 @@
 //! Grabs every local keyboard and mouse and replays them through one
-//! uinput device, so input keeps working normally while niox owns it.
+//! uinput device per device class (keyboard, pointer, each absolute
+//! device), so input keeps working normally while niox owns it.
 //! Needs root (or access to `/dev/input/event*` and `/dev/uinput`).
 //!
 //! ```text
@@ -13,6 +14,7 @@
 //! or in the playback thread, to check that nothing stays grabbed and no
 //! virtual device is left behind.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -20,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, ValueEnum};
-use niox_km::InputEvent;
-use niox_km::device::{Capture, CaptureEnd, Stop, VirtualDevice, discover, union_capabilities};
+use niox_km::device::{Capture, CaptureEnd, Stop, VirtualDevice, discover};
+use niox_km::{DeviceClass, InputEvent, add_device};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tracing::{debug, error, info, warn};
@@ -89,18 +91,29 @@ fn run(args: Args) -> anyhow::Result<()> {
     if devices.is_empty() {
         bail!("no keyboards or mice found (is this running as root?)");
     }
-    for dev in &devices {
-        info!(path = %dev.path().display(), name = dev.name(), "found");
+    let mut classes = BTreeMap::new();
+    let mut found = Vec::new();
+    for dev in devices {
+        let Some(class) = add_device(&mut classes, &dev.capabilities()) else {
+            warn!(path = %dev.path().display(), name = dev.name(), "too many absolute devices; skipped");
+            continue;
+        };
+        info!(path = %dev.path().display(), name = dev.name(), %class, "found");
+        found.push((dev, class));
     }
-    let caps = union_capabilities(&devices);
-    let mut virt = VirtualDevice::create(&caps).context("creating the virtual device")?;
-    info!("virtual device created");
+    let mut virt = BTreeMap::new();
+    for (&class, caps) in &classes {
+        let dev = VirtualDevice::create(class, caps)
+            .with_context(|| format!("creating the virtual {class} device"))?;
+        virt.insert(class, dev);
+    }
+    info!(devices = virt.len(), "virtual devices created");
 
-    let (tx, rx) = mpsc::channel::<Vec<InputEvent>>();
+    let (tx, rx) = mpsc::channel::<(DeviceClass, Vec<InputEvent>)>();
     let settle = Duration::from_millis(args.settle_ms);
     let panic_at = args.panic_after.map(|s| start + Duration::from_secs(s));
     let mut workers = Vec::new();
-    for (i, dev) in devices.into_iter().enumerate() {
+    for (i, (dev, class)) in found.into_iter().enumerate() {
         let stop = stop.clone();
         let tx = tx.clone();
         let panic_at = panic_at.filter(|_| i == 0 && args.panic == Some(PanicIn::Capture));
@@ -116,7 +129,7 @@ fn run(args: Args) -> anyhow::Result<()> {
                         panic!("forced panic in a capture thread");
                     }
                     // The receiver is gone only when we're stopping anyway.
-                    let _ = tx.send(frame.to_vec());
+                    let _ = tx.send((class, frame.to_vec()));
                 })?;
                 match end {
                     CaptureEnd::Stopped => debug!(path = %capture.path().display(), "stopped"),
@@ -134,9 +147,12 @@ fn run(args: Args) -> anyhow::Result<()> {
     let mut frames = 0u64;
     let result = loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(frame) => {
+            Ok((class, frame)) => {
                 frames += 1;
-                debug!(?frame, "frame");
+                debug!(%class, ?frame, "frame");
+                let Some(virt) = virt.get_mut(&class) else {
+                    continue;
+                };
                 if let Err(e) = virt.play(&frame) {
                     break Err(e).context("playing a frame");
                 }
@@ -166,7 +182,7 @@ fn run(args: Args) -> anyhow::Result<()> {
     drop(virt);
     info!(
         frames,
-        "released every device and removed the virtual device"
+        "released every device and removed the virtual devices"
     );
     result
 }

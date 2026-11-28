@@ -21,7 +21,7 @@ const PATTERN: &str = "Noise_KK_25519_ChaChaPoly_BLAKE2s";
 
 /// Mixed into every handshake hash, so a peer speaking a different
 /// protocol version fails the handshake instead of misreading it.
-const PROLOGUE: &[u8] = b"niox transport v1";
+const PROLOGUE: &[u8] = b"niox transport v2";
 
 /// When a handshake init was created: nanoseconds since the Unix epoch.
 ///

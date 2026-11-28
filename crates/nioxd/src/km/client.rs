@@ -1,10 +1,10 @@
 //! The client side: play what each host sends into a virtual device.
 //! Everything here runs on the transport's driver thread.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use niox_km::device::VirtualDevice;
-use niox_km::{ClientKm, InputEvent, Message};
+use niox_km::{ClientKm, DeviceClass, InputEvent, Message};
 use niox_transport::{Event, Handle, PeerId};
 use tracing::{debug, error, info, warn};
 
@@ -14,9 +14,10 @@ use super::send;
 #[derive(Debug, Default)]
 struct FromHost {
     km: ClientKm,
-    /// Created once the host sends capabilities. Destroying it (on drop)
-    /// releases anything held on it.
-    dev: Option<VirtualDevice>,
+    /// One per device class, each created once the host sends that
+    /// class's capabilities. Destroying one (on drop) releases anything
+    /// held on it.
+    devs: BTreeMap<DeviceClass, VirtualDevice>,
 }
 
 /// Every peer whose role is `host`.
@@ -56,10 +57,12 @@ impl Hosts {
                 if !releases.is_empty() {
                     info!(
                         host = %handle.peer_name(peer),
-                        keys = releases.len(),
+                        keys = releases.iter().map(|(_, r)| r.len()).sum::<usize>(),
                         "host disconnected; releasing its held keys"
                     );
-                    play(host, &releases, handle, peer);
+                }
+                for (class, events) in releases {
+                    play(host, class, &events, handle, peer);
                 }
             }
             Event::Data { peer, body, .. } => match Message::decode(body) {
@@ -78,36 +81,38 @@ impl Hosts {
             );
             return;
         };
+        let class = out.class;
         if let Some(caps) = out.recreate {
-            // A host with no keyboard or mouse yet has nothing to play;
-            // its next capabilities, once it has some, create the device.
+            // A host with nothing in this class yet has nothing to play
+            // into it; its next capabilities, once it has some, create the
+            // device.
             let created = if caps.is_empty() {
                 Ok(None)
             } else {
-                VirtualDevice::create(&caps).map(Some)
+                VirtualDevice::create(class, &caps).map(Some)
             };
+            // The old device, if any, goes away here.
+            host.devs.remove(&class);
             match created {
-                Ok(dev) => {
-                    if dev.is_some() {
-                        info!(host = %handle.peer_name(peer), "virtual device created");
-                    }
-                    // The old device, if any, goes away here.
-                    host.dev = dev;
+                Ok(Some(dev)) => {
+                    info!(host = %handle.peer_name(peer), %class, "virtual device created");
+                    host.devs.insert(class, dev);
                 }
+                Ok(None) => {}
                 Err(e) => {
                     error!(
                         host = %handle.peer_name(peer),
                         "{:#}",
                         anyhow::Error::from(e)
                     );
-                    // Start over without acknowledging, so the host's
-                    // resend retries creating the device.
-                    *host = FromHost::default();
+                    // Forget the class without acknowledging, so the
+                    // host's resend retries creating the device.
+                    host.km.forget(class);
                     return;
                 }
             }
         }
-        play(host, &out.play, handle, peer);
+        play(host, class, &out.play, handle, peer);
         if let Some(reply) = out.reply {
             send(handle, &mut self.buf, peer, &reply);
         }
@@ -118,11 +123,17 @@ impl Hosts {
     }
 }
 
-fn play(host: &mut FromHost, events: &[InputEvent], handle: &Handle, peer: PeerId) {
+fn play(
+    host: &mut FromHost,
+    class: DeviceClass,
+    events: &[InputEvent],
+    handle: &Handle,
+    peer: PeerId,
+) {
     if events.is_empty() {
         return;
     }
-    if let Some(dev) = &mut host.dev
+    if let Some(dev) = host.devs.get_mut(&class)
         && let Err(e) = dev.play(events)
     {
         warn!(

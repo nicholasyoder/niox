@@ -1,5 +1,6 @@
 //! Finding the local keyboards and mice.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
@@ -9,8 +10,9 @@ use evdev::raw_stream::RawDevice;
 use evdev::{EventType, KeyCode};
 use tracing::{debug, warn};
 
-use super::{DeviceError, VIRTUAL_DEVICE_NAME};
+use super::{DeviceError, VIRTUAL_DEVICE_PREFIX};
 use crate::caps::{AbsInfo, Capabilities};
+use crate::class::{DeviceClass, add_device};
 use crate::event::{EV_KEY, EV_MSC, EV_REL, EV_SW};
 
 /// An opened (not yet grabbed) keyboard or mouse.
@@ -44,7 +46,7 @@ impl InputDevice {
     /// it can press the left mouse button, or both `A` and `Z`. niox's own
     /// virtual devices never count.
     pub fn is_keyboard_or_mouse(&self) -> bool {
-        if self.name == VIRTUAL_DEVICE_NAME {
+        if self.name.starts_with(VIRTUAL_DEVICE_PREFIX) {
             return false;
         }
         self.raw.supported_keys().is_some_and(|keys| {
@@ -147,13 +149,19 @@ fn event_number(path: &Path) -> (u64, PathBuf) {
     (n, path.to_path_buf())
 }
 
-/// Everything any of `devices` can produce.
-pub fn union_capabilities<'a>(devices: impl IntoIterator<Item = &'a InputDevice>) -> Capabilities {
-    let mut caps = Capabilities::new();
+/// Everything `devices` can produce, unioned per [`DeviceClass`] (see
+/// [`add_device`]). An absolute device past the last absolute class is
+/// left out, with a warning.
+pub fn classify<'a>(
+    devices: impl IntoIterator<Item = &'a InputDevice>,
+) -> BTreeMap<DeviceClass, Capabilities> {
+    let mut classes = BTreeMap::new();
     for dev in devices {
-        caps.union_with(&dev.capabilities());
+        if add_device(&mut classes, &dev.capabilities()).is_none() {
+            warn!(path = %dev.path.display(), name = dev.name, "too many absolute devices; ignoring this one");
+        }
     }
-    caps
+    classes
 }
 
 #[cfg(test)]

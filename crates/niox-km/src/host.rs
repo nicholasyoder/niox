@@ -1,11 +1,13 @@
 //! The host side of the KM protocol, free of devices, sockets, and clocks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use niox_config::Hotkey;
 
 use crate::caps::Capabilities;
-use crate::event::InputEvent;
+use crate::class::DeviceClass;
+use crate::event::{EV_KEY, InputEvent, KEY_DOWN};
 use crate::focus::{FocusRing, Target, Unavailable};
 use crate::held::HeldKeys;
 use crate::hotkey::Switcher;
@@ -19,9 +21,12 @@ pub const CAPS_RESEND_MAX: Duration = Duration::from_secs(2);
 /// Something for the caller to do, produced by [`HostKm`] in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostOutput<P> {
-    /// Play a frame on the host's own passthrough device (then
-    /// `SYN_REPORT`).
-    Local(Vec<InputEvent>),
+    /// Play a frame on the host's own passthrough device for `class`
+    /// (then `SYN_REPORT`).
+    Local {
+        class: DeviceClass,
+        events: Vec<InputEvent>,
+    },
     /// Send a message to a client.
     Send { peer: P, message: Message },
     /// Focus moved to a new target.
@@ -33,17 +38,22 @@ pub enum HostOutput<P> {
 #[error("device capabilities don't fit in one message")]
 pub struct CapabilitiesTooLarge(#[source] WireError);
 
+/// Keys held on one target, per device class.
+type Held = BTreeMap<DeviceClass, HeldKeys>;
+
 #[derive(Debug)]
 struct Client<P> {
     peer: P,
     /// A session is up.
     up: bool,
     /// Keys held on this client.
-    held: HeldKeys,
+    held: Held,
     /// The next frame's sequence number; restarts with each session.
     next_seq: u32,
-    /// Capabilities sent but not yet acknowledged.
-    pending: Option<Pending>,
+    /// Capabilities sent but not yet acknowledged, per class.
+    pending: BTreeMap<DeviceClass, Pending>,
+    /// Classes acknowledged in this session.
+    acked: BTreeSet<DeviceClass>,
 }
 
 impl<P> Client<P> {
@@ -51,9 +61,10 @@ impl<P> Client<P> {
         Self {
             peer,
             up: false,
-            held: HeldKeys::new(),
+            held: Held::new(),
             next_seq: 0,
-            pending: None,
+            pending: BTreeMap::new(),
+            acked: BTreeSet::new(),
         }
     }
 }
@@ -68,10 +79,13 @@ struct Pending {
 /// The host's KM state: the hotkey, focus, which keys are held where, and
 /// the capabilities exchange with each client.
 ///
-/// The caller feeds it captured frames and transport events, and carries
-/// out the [`HostOutput`]s it returns. A client joins the focus cycle once
-/// it has a session *and* has acknowledged capabilities at least once in
-/// that session (so it has a device to play into). Whenever focus leaves a
+/// The caller feeds it captured frames, each tagged with the
+/// [`DeviceClass`] of the device it came from, and transport events, and
+/// carries out the [`HostOutput`]s it returns. Every class has its own
+/// capabilities, generation, and acknowledgment. A client joins the focus
+/// cycle once it has a session *and* has acknowledged every class at
+/// least once in that session (so it has a device to play each into); a
+/// class added later doesn't take it out again. Whenever focus leaves a
 /// target, everything held there is released. When a client's session
 /// drops, the client releases its own keys.
 #[derive(Debug)]
@@ -80,33 +94,47 @@ pub struct HostKm<P> {
     hotkey: Hotkey,
     /// A new hotkey waiting for the current one's keys to be released.
     next_hotkey: Option<Hotkey>,
+    /// The class of the device the last key1 press came from, which is
+    /// where the switcher's held-back key1 press is replayed.
+    key1_class: DeviceClass,
     ring: FocusRing<P>,
     clients: Vec<Client<P>>,
-    host_held: HeldKeys,
-    caps: Capabilities,
-    generation: u32,
+    host_held: Held,
+    /// Every class's capabilities. The keyboard and pointer classes are
+    /// always present, even if empty, so a client always has something to
+    /// acknowledge.
+    caps: BTreeMap<DeviceClass, Capabilities>,
+    /// Each class's generation, bumped whenever its capabilities change.
+    generations: BTreeMap<DeviceClass, u32>,
 }
 
 impl<P: Copy + Eq> HostKm<P> {
     /// `clients` in focus-cycling order (normally config order), and the
-    /// union of the captured devices' capabilities.
+    /// captured devices' capabilities, unioned per class.
     pub fn new(
         hotkey: Hotkey,
         clients: impl IntoIterator<Item = P>,
-        caps: Capabilities,
+        mut caps: BTreeMap<DeviceClass, Capabilities>,
     ) -> Result<Self, CapabilitiesTooLarge> {
-        check_caps(&caps)?;
+        for class in [DeviceClass::Keyboard, DeviceClass::Pointer] {
+            caps.entry(class).or_default();
+        }
+        for c in caps.values() {
+            check_caps(c)?;
+        }
+        let generations = caps.keys().map(|&class| (class, 1)).collect();
         let ring = FocusRing::new(clients);
         let clients = ring.clients().map(Client::new).collect();
         Ok(Self {
             switcher: Switcher::new(hotkey),
             hotkey,
             next_hotkey: None,
+            key1_class: DeviceClass::Keyboard,
             ring,
             clients,
-            host_held: HeldKeys::new(),
+            host_held: Held::new(),
             caps,
-            generation: 1,
+            generations,
         })
     }
 
@@ -175,42 +203,59 @@ impl<P: Copy + Eq> HostKm<P> {
         }
     }
 
-    /// The capabilities clients are sent.
-    pub fn capabilities(&self) -> &Capabilities {
+    /// The capabilities clients are sent, per class.
+    pub fn capabilities(&self) -> &BTreeMap<DeviceClass, Capabilities> {
         &self.caps
     }
 
-    /// The host's own passthrough device was destroyed and recreated
-    /// (e.g. to cover a newly plugged-in device), which released
+    /// The host's own passthrough device for `class` was destroyed and
+    /// recreated (e.g. to cover a newly plugged-in device), which released
     /// everything held on it. Forgets those keys, so their repeats and
     /// releases don't reach the new device without a press.
-    pub fn local_device_replaced(&mut self) {
-        self.host_held.clear();
+    pub fn local_device_replaced(&mut self, class: DeviceClass) {
+        self.host_held.remove(&class);
     }
 
-    /// Clients in the focus cycle (connected, with a device), in order.
+    /// Clients in the focus cycle (connected, with their devices), in
+    /// order.
     pub fn ready_clients(&self) -> impl Iterator<Item = P> + '_ {
         self.ring.available()
     }
 
-    /// Processes one captured frame: the events up to a `SYN_REPORT`
-    /// (boundaries, if included, are ignored).
-    pub fn process_frame(&mut self, frame: &[InputEvent], out: &mut Vec<HostOutput<P>>) {
+    /// Processes one frame captured from a device in `class`: the events
+    /// up to a `SYN_REPORT` (boundaries, if included, are ignored).
+    pub fn process_frame(
+        &mut self,
+        class: DeviceClass,
+        frame: &[InputEvent],
+        out: &mut Vec<HostOutput<P>>,
+    ) {
         let mut current = Vec::with_capacity(frame.len() + 1);
         for ev in frame.iter().filter(|ev| !ev.is_frame_boundary()) {
+            let key1 = self.switcher.key1_press().code;
             let decision = self.switcher.process(ev);
             if decision.press_key1_first {
+                // The held-back press goes to the device key1 is on, so
+                // its release (from that device) finds it there.
                 let press = self.switcher.key1_press();
-                if self.held_mut(self.focus()).filter(&press) {
-                    current.push(press);
+                let (focus, key1_class) = (self.focus(), self.key1_class);
+                if self.held_mut(focus, key1_class).filter(&press) {
+                    if key1_class == class {
+                        current.push(press);
+                    } else {
+                        self.emit(focus, key1_class, vec![press], out);
+                    }
                 }
             }
-            if decision.forward && self.held_mut(self.focus()).filter(ev) {
+            if ev.kind == EV_KEY && ev.code == key1 && ev.value == KEY_DOWN {
+                self.key1_class = class;
+            }
+            if decision.forward && self.held_mut(self.focus(), class).filter(ev) {
                 current.push(*ev);
             }
             if decision.switch {
                 let old = self.focus();
-                self.emit(old, std::mem::take(&mut current), out);
+                self.emit(old, class, std::mem::take(&mut current), out);
                 if let Some(new) = self.ring.advance() {
                     self.release(old, out);
                     out.push(HostOutput::Focus(new));
@@ -220,7 +265,7 @@ impl<P: Copy + Eq> HostKm<P> {
                 self.apply_hotkey();
             }
         }
-        self.emit(self.focus(), current, out);
+        self.emit(self.focus(), class, current, out);
     }
 
     /// Moves focus to `target` (e.g. on a `nioxctl focus` request).
@@ -237,32 +282,27 @@ impl<P: Copy + Eq> HostKm<P> {
         Ok(())
     }
 
-    /// A session with `peer` came up: start sending it capabilities.
-    /// Peers that aren't configured clients are ignored.
+    /// A session with `peer` came up: start sending it every class's
+    /// capabilities. Peers that aren't configured clients are ignored.
     pub fn peer_up(&mut self, peer: P, now: Instant, out: &mut Vec<HostOutput<P>>) {
-        let generation = self.generation;
-        let caps = self.caps.clone();
         let Some(c) = self.client_mut(peer) else {
             return;
         };
         c.up = true;
         c.held.clear();
         c.next_seq = 0;
-        c.pending = Some(Pending {
-            generation,
-            due: now + CAPS_RESEND_INITIAL,
-            backoff: CAPS_RESEND_INITIAL,
-        });
+        c.pending.clear();
+        c.acked.clear();
         // Down always precedes a replacement Up, but don't rely on it: a
-        // new session has no device until it acknowledges, so the client
+        // new session has no devices until it acknowledges, so the client
         // leaves the focus cycle (and focus, if it had it) until then.
         if let Some(new) = self.ring.set_available(peer, false) {
             out.push(HostOutput::Focus(new));
         }
-        out.push(HostOutput::Send {
-            peer,
-            message: Message::Capabilities { generation, caps },
-        });
+        let classes: Vec<DeviceClass> = self.caps.keys().copied().collect();
+        for class in classes {
+            self.send_caps(peer, class, now, CAPS_RESEND_INITIAL, out);
+        }
     }
 
     /// The session with `peer` is gone. If it had focus, focus returns to
@@ -273,7 +313,8 @@ impl<P: Copy + Eq> HostKm<P> {
         };
         c.up = false;
         c.held.clear();
-        c.pending = None;
+        c.pending.clear();
+        c.acked.clear();
         if let Some(new) = self.ring.set_available(peer, false) {
             out.push(HostOutput::Focus(new));
         }
@@ -282,38 +323,50 @@ impl<P: Copy + Eq> HostKm<P> {
     /// Handles a message from a client. Only acknowledgments are expected;
     /// anything else is returned as an error for the caller to log.
     pub fn on_message(&mut self, peer: P, message: &Message) -> Result<(), UnexpectedMessage> {
-        let &Message::CapabilitiesAck { generation } = message else {
+        let &Message::CapabilitiesAck { class, generation } = message else {
             return Err(UnexpectedMessage);
         };
-        let Some(c) = self.client_mut(peer) else {
+        if !self.caps.contains_key(&class) {
+            return Err(UnexpectedMessage);
+        }
+        let Some(i) = self.clients.iter().position(|c| c.peer == peer) else {
             return Err(UnexpectedMessage);
         };
+        let c = &mut self.clients[i];
         if !c.up {
             return Ok(());
         }
-        if c.pending.is_some_and(|p| p.generation == generation) {
-            c.pending = None;
+        if c.pending
+            .get(&class)
+            .is_some_and(|p| p.generation == generation)
+        {
+            c.pending.remove(&class);
         }
-        // Any ack from this session means the client has a device.
-        self.ring.set_available(peer, true);
+        // Any ack from this session means the client has that device.
+        c.acked.insert(class);
+        if self.caps.keys().all(|class| c.acked.contains(class)) {
+            self.ring.set_available(peer, true);
+        }
         Ok(())
     }
 
-    /// The captured devices changed. If the capabilities differ, the new
-    /// set is sent to every connected client (which recreates its device
-    /// only if they grew).
+    /// The captured devices in `class` changed. If its capabilities
+    /// differ, the new set is sent to every connected client (which
+    /// recreates that device only if they grew).
     pub fn set_capabilities(
         &mut self,
+        class: DeviceClass,
         caps: Capabilities,
         now: Instant,
         out: &mut Vec<HostOutput<P>>,
     ) -> Result<(), CapabilitiesTooLarge> {
-        if caps == self.caps {
+        if self.caps.get(&class) == Some(&caps) {
             return Ok(());
         }
         check_caps(&caps)?;
-        self.caps = caps;
-        self.generation = self.generation.wrapping_add(1);
+        self.caps.insert(class, caps);
+        let generation = self.generations.entry(class).or_insert(0);
+        *generation = generation.wrapping_add(1);
         let peers: Vec<P> = self
             .clients
             .iter()
@@ -321,24 +374,26 @@ impl<P: Copy + Eq> HostKm<P> {
             .map(|c| c.peer)
             .collect();
         for peer in peers {
-            self.send_caps(peer, now, CAPS_RESEND_INITIAL, out);
+            self.send_caps(peer, class, now, CAPS_RESEND_INITIAL, out);
         }
         Ok(())
     }
 
     /// Resends any capabilities whose acknowledgment is overdue.
     pub fn poll(&mut self, now: Instant, out: &mut Vec<HostOutput<P>>) {
-        let due: Vec<(P, Duration)> = self
+        let due: Vec<(P, DeviceClass, Duration)> = self
             .clients
             .iter()
-            .filter_map(|c| {
-                let p = c.pending?;
-                (p.due <= now).then_some((c.peer, p.backoff))
+            .flat_map(|c| {
+                c.pending
+                    .iter()
+                    .filter(move |(_, p)| p.due <= now)
+                    .map(|(&class, p)| (c.peer, class, p.backoff))
             })
             .collect();
-        for (peer, backoff) in due {
+        for (peer, class, backoff) in due {
             let next = (backoff * 2).min(CAPS_RESEND_MAX);
-            self.send_caps(peer, now, next, out);
+            self.send_caps(peer, class, now, next, out);
         }
     }
 
@@ -346,43 +401,69 @@ impl<P: Copy + Eq> HostKm<P> {
     pub fn next_deadline(&self) -> Option<Instant> {
         self.clients
             .iter()
-            .filter_map(|c| c.pending.map(|p| p.due))
+            .flat_map(|c| c.pending.values().map(|p| p.due))
             .min()
     }
 
     fn send_caps(
         &mut self,
         peer: P,
+        class: DeviceClass,
         now: Instant,
         backoff: Duration,
         out: &mut Vec<HostOutput<P>>,
     ) {
-        let generation = self.generation;
-        let caps = self.caps.clone();
+        let (Some(caps), Some(&generation)) = (self.caps.get(&class), self.generations.get(&class))
+        else {
+            return;
+        };
+        let caps = caps.clone();
         if let Some(c) = self.client_mut(peer) {
-            c.pending = Some(Pending {
-                generation,
-                due: now + backoff,
-                backoff,
-            });
+            c.pending.insert(
+                class,
+                Pending {
+                    generation,
+                    due: now + backoff,
+                    backoff,
+                },
+            );
             out.push(HostOutput::Send {
                 peer,
-                message: Message::Capabilities { generation, caps },
+                message: Message::Capabilities {
+                    class,
+                    generation,
+                    caps,
+                },
             });
         }
     }
 
+    /// Releases everything held on `target`, on every device.
     fn release(&mut self, target: Target<P>, out: &mut Vec<HostOutput<P>>) {
-        let events = self.held_mut(target).release_all();
-        self.emit(target, events, out);
+        let releases: Vec<(DeviceClass, Vec<InputEvent>)> = match self.held_all(target) {
+            Some(held) => held
+                .iter_mut()
+                .map(|(&class, keys)| (class, keys.release_all()))
+                .collect(),
+            None => Vec::new(),
+        };
+        for (class, events) in releases {
+            self.emit(target, class, events, out);
+        }
     }
 
-    fn emit(&mut self, target: Target<P>, events: Vec<InputEvent>, out: &mut Vec<HostOutput<P>>) {
+    fn emit(
+        &mut self,
+        target: Target<P>,
+        class: DeviceClass,
+        events: Vec<InputEvent>,
+        out: &mut Vec<HostOutput<P>>,
+    ) {
         if events.is_empty() {
             return;
         }
         match target {
-            Target::Host => out.push(HostOutput::Local(events)),
+            Target::Host => out.push(HostOutput::Local { class, events }),
             Target::Client(peer) => {
                 let Some(c) = self.client_mut(peer) else {
                     return;
@@ -393,6 +474,7 @@ impl<P: Copy + Eq> HostKm<P> {
                     out.push(HostOutput::Send {
                         peer,
                         message: Message::Frame {
+                            class,
                             seq,
                             events: chunk.to_vec(),
                         },
@@ -402,17 +484,23 @@ impl<P: Copy + Eq> HostKm<P> {
         }
     }
 
-    fn held_mut(&mut self, target: Target<P>) -> &mut HeldKeys {
+    fn held_all(&mut self, target: Target<P>) -> Option<&mut Held> {
         match target {
-            Target::Client(peer) => {
-                // Focus is only ever on a configured client.
-                if let Some(i) = self.clients.iter().position(|c| c.peer == peer) {
-                    return &mut self.clients[i].held;
-                }
-                &mut self.host_held
-            }
-            Target::Host => &mut self.host_held,
+            Target::Client(peer) => self.client_mut(peer).map(|c| &mut c.held),
+            Target::Host => Some(&mut self.host_held),
         }
+    }
+
+    fn held_mut(&mut self, target: Target<P>, class: DeviceClass) -> &mut HeldKeys {
+        // Focus is only ever on a configured client.
+        let held = match target {
+            Target::Client(peer) => match self.clients.iter().position(|c| c.peer == peer) {
+                Some(i) => &mut self.clients[i].held,
+                None => &mut self.host_held,
+            },
+            Target::Host => &mut self.host_held,
+        };
+        held.entry(class).or_default()
     }
 
     fn client_mut(&mut self, peer: P) -> Option<&mut Client<P>> {
@@ -428,8 +516,9 @@ fn check_caps(caps: &Capabilities) -> Result<(), CapabilitiesTooLarge> {
     Ok(())
 }
 
-/// A client sent something other than a capabilities acknowledgment, or a
-/// peer that isn't a configured client sent anything.
+/// A client sent something other than a capabilities acknowledgment (or
+/// one for a class there isn't), or a peer that isn't a configured client
+/// sent anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("unexpected KM message from a client")]
 pub struct UnexpectedMessage;
@@ -439,7 +528,8 @@ mod tests {
     use super::*;
     use crate::event::{EV_KEY, EV_MSC, EV_REL, EV_SYN, KEY_DOWN, KEY_REPEAT, KEY_UP, SYN_REPORT};
 
-    use HostOutput::{Focus, Local, Send};
+    use DeviceClass::{Keyboard, Pointer};
+    use HostOutput::{Focus, Send};
     use Target::{Client, Host};
 
     const META: u16 = 125;
@@ -451,10 +541,30 @@ mod tests {
         InputEvent::key(code, value)
     }
 
+    const BTN_LEFT: u16 = 0x110;
+
     fn caps() -> Capabilities {
         let mut c = Capabilities::new();
         c.insert(EV_KEY, A).unwrap();
         c
+    }
+
+    fn keyboard_only(caps: Capabilities) -> BTreeMap<DeviceClass, Capabilities> {
+        BTreeMap::from([(Keyboard, caps)])
+    }
+
+    /// Playing `events` on the host's passthrough keyboard.
+    #[allow(non_snake_case)]
+    fn Local(events: Vec<InputEvent>) -> HostOutput<char> {
+        local(Keyboard, events)
+    }
+
+    fn local(class: DeviceClass, events: Vec<InputEvent>) -> HostOutput<char> {
+        HostOutput::Local { class, events }
+    }
+
+    fn ack(class: DeviceClass, generation: u32) -> Message {
+        Message::CapabilitiesAck { class, generation }
     }
 
     struct Rig {
@@ -469,7 +579,7 @@ mod tests {
                 key2: Some(GRAVE),
             };
             Self {
-                km: HostKm::new(hotkey, clients.iter().copied(), caps()).unwrap(),
+                km: HostKm::new(hotkey, clients.iter().copied(), keyboard_only(caps())).unwrap(),
                 now: Instant::now(),
             }
         }
@@ -478,25 +588,42 @@ mod tests {
         fn connect(&mut self, peer: char) {
             let mut out = vec![];
             self.km.peer_up(peer, self.now, &mut out);
-            let [Send { message, .. }] = &out[..] else {
-                panic!("expected one caps send, got {out:?}");
-            };
-            let Message::Capabilities { generation, .. } = message else {
-                panic!("expected caps, got {message:?}");
-            };
-            self.km
-                .on_message(
+            assert_eq!(
+                self.ack_all(&out),
+                [Keyboard, Pointer],
+                "expected caps for each class"
+            );
+        }
+
+        /// Acks every capabilities message in `out`, returning their
+        /// classes.
+        fn ack_all(&mut self, out: &[HostOutput<char>]) -> Vec<DeviceClass> {
+            let mut classes = vec![];
+            for o in out {
+                if let Send {
                     peer,
-                    &Message::CapabilitiesAck {
-                        generation: *generation,
-                    },
-                )
-                .unwrap();
+                    message:
+                        Message::Capabilities {
+                            class, generation, ..
+                        },
+                } = o
+                {
+                    self.km
+                        .on_message(*peer, &ack(*class, *generation))
+                        .unwrap();
+                    classes.push(*class);
+                }
+            }
+            classes
         }
 
         fn frame(&mut self, events: &[InputEvent]) -> Vec<HostOutput<char>> {
+            self.frame_in(Keyboard, events)
+        }
+
+        fn frame_in(&mut self, class: DeviceClass, events: &[InputEvent]) -> Vec<HostOutput<char>> {
             let mut out = vec![];
-            self.km.process_frame(events, &mut out);
+            self.km.process_frame(class, events, &mut out);
             out
         }
 
@@ -612,10 +739,7 @@ mod tests {
         assert_eq!(out.last(), Some(&Focus(Host)));
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['b']);
         // 'a' is gone: its messages and events are ignored.
-        assert!(
-            r.km.on_message('a', &Message::CapabilitiesAck { generation: 1 })
-                .is_err()
-        );
+        assert!(r.km.on_message('a', &ack(Keyboard, 1)).is_err());
     }
 
     #[test]
@@ -634,18 +758,18 @@ mod tests {
             r.now,
             &mut out,
         );
-        let [
-            Send {
-                peer: 'c',
-                message: Message::Capabilities { .. },
-            },
-        ] = &out[..]
-        else {
-            panic!("expected caps for 'c' only, got {out:?}");
-        };
+        assert!(
+            out.iter().all(|o| matches!(
+                o,
+                Send {
+                    peer: 'c',
+                    message: Message::Capabilities { .. },
+                }
+            )),
+            "expected caps for 'c' only, got {out:?}"
+        );
         assert_eq!(r.km.focus(), Client('a'));
-        r.km.on_message('c', &Message::CapabilitiesAck { generation: 1 })
-            .unwrap();
+        assert_eq!(r.ack_all(&out), [Keyboard, Pointer]);
         // The cycle follows the new order: a → host → c → b → a.
         assert_eq!(r.hotkey(), [Focus(Host)]);
         assert_eq!(r.hotkey(), [Focus(Client('c'))]);
@@ -674,6 +798,7 @@ mod tests {
                 Send {
                     peer: 'a',
                     message: Message::Frame {
+                        class: Keyboard,
                         seq: 0,
                         events: vec![key(A, KEY_DOWN)]
                     }
@@ -681,6 +806,7 @@ mod tests {
                 Send {
                     peer: 'a',
                     message: Message::Frame {
+                        class: Keyboard,
                         seq: 1,
                         events: vec![key(A, KEY_UP)]
                     }
@@ -756,7 +882,7 @@ mod tests {
             .iter()
             .map(|o| match o {
                 Send {
-                    message: Message::Frame { seq, events },
+                    message: Message::Frame { seq, events, .. },
                     ..
                 } => (*seq, events.len()),
                 other => panic!("unexpected {other:?}"),
@@ -835,7 +961,7 @@ mod tests {
         let t0 = r.now;
         let mut out = vec![];
         r.km.peer_up('a', t0, &mut out);
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 2, "one per class");
         assert_eq!(r.km.next_deadline(), Some(t0 + CAPS_RESEND_INITIAL));
 
         // Nothing due yet.
@@ -854,10 +980,24 @@ mod tests {
             r.km.poll(t, &mut out);
             assert!(matches!(
                 &out[..],
-                [Send {
-                    message: Message::Capabilities { generation: 1, .. },
-                    ..
-                }]
+                [
+                    Send {
+                        message: Message::Capabilities {
+                            class: Keyboard,
+                            generation: 1,
+                            ..
+                        },
+                        ..
+                    },
+                    Send {
+                        message: Message::Capabilities {
+                            class: Pointer,
+                            generation: 1,
+                            ..
+                        },
+                        ..
+                    }
+                ]
             ));
         }
         let ms = |n| Duration::from_millis(n);
@@ -866,8 +1006,13 @@ mod tests {
             [ms(250), ms(500), ms(1000), ms(2000), ms(2000), ms(2000)]
         );
 
-        r.km.on_message('a', &Message::CapabilitiesAck { generation: 1 })
-            .unwrap();
+        // Not ready until every class is acked.
+        r.km.on_message('a', &ack(Pointer, 1)).unwrap();
+        assert_eq!(r.km.ready_clients().count(), 0);
+        out.clear();
+        r.km.poll(t + CAPS_RESEND_MAX, &mut out);
+        assert_eq!(out.len(), 1, "only the keyboard is still resent");
+        r.km.on_message('a', &ack(Keyboard, 1)).unwrap();
         assert_eq!(r.km.next_deadline(), None);
         assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a']);
     }
@@ -879,8 +1024,8 @@ mod tests {
         r.km.peer_down('a', &mut vec![]);
         assert_eq!(r.km.next_deadline(), None);
         // A late ack from the dead session doesn't make it ready.
-        r.km.on_message('a', &Message::CapabilitiesAck { generation: 1 })
-            .unwrap();
+        r.km.on_message('a', &ack(Keyboard, 1)).unwrap();
+        r.km.on_message('a', &ack(Pointer, 1)).unwrap();
         assert_eq!(r.km.ready_clients().count(), 0);
     }
 
@@ -889,29 +1034,31 @@ mod tests {
         let mut r = Rig::new(&['a', 'b']);
         r.connect('a');
         let mut out = vec![];
-        r.km.set_capabilities(caps(), r.now, &mut out).unwrap();
+        r.km.set_capabilities(Keyboard, caps(), r.now, &mut out)
+            .unwrap();
         assert!(out.is_empty(), "unchanged capabilities aren't resent");
 
         let mut bigger = caps();
-        bigger.insert(EV_REL, 0).unwrap();
-        r.km.set_capabilities(bigger.clone(), r.now, &mut out)
+        bigger.insert(EV_KEY, SHIFT).unwrap();
+        r.km.set_capabilities(Keyboard, bigger.clone(), r.now, &mut out)
             .unwrap();
         assert_eq!(
             out,
             [Send {
                 peer: 'a',
                 message: Message::Capabilities {
+                    class: Keyboard,
                     generation: 2,
                     caps: bigger
                 }
             }]
         );
-        // A late ack for the old generation leaves the new one pending.
-        r.km.on_message('a', &Message::CapabilitiesAck { generation: 1 })
-            .unwrap();
+        // A late ack for the old generation, or another class's ack,
+        // leaves the new one pending.
+        r.km.on_message('a', &ack(Keyboard, 1)).unwrap();
+        r.km.on_message('a', &ack(Pointer, 2)).unwrap();
         assert!(r.km.next_deadline().is_some());
-        r.km.on_message('a', &Message::CapabilitiesAck { generation: 2 })
-            .unwrap();
+        r.km.on_message('a', &ack(Keyboard, 2)).unwrap();
         assert_eq!(r.km.next_deadline(), None);
     }
 
@@ -919,7 +1066,7 @@ mod tests {
     fn replacing_the_local_device_forgets_host_keys() {
         let mut r = Rig::new(&['a']);
         assert_eq!(r.press(A), [Local(vec![key(A, KEY_DOWN)])]);
-        r.km.local_device_replaced();
+        r.km.local_device_replaced(Keyboard);
         // The new device never saw the press: its repeats and release are
         // dropped, and a fresh press goes through.
         assert!(r.frame(&[key(A, KEY_REPEAT)]).is_empty());
@@ -934,21 +1081,32 @@ mod tests {
             huge.insert_abs(code, crate::AbsInfo::default()).unwrap();
         }
         let hotkey = niox_config::DEFAULT_HOTKEY;
-        assert!(HostKm::new(hotkey, ['a'], huge.clone()).is_err());
+        assert!(HostKm::new(hotkey, ['a'], keyboard_only(huge.clone())).is_err());
         let mut r = Rig::new(&['a']);
-        assert!(r.km.set_capabilities(huge, r.now, &mut vec![]).is_err());
+        let abs = DeviceClass::Absolute(0);
+        assert!(
+            r.km.set_capabilities(abs, huge, r.now, &mut vec![])
+                .is_err()
+        );
+        assert!(!r.km.capabilities().contains_key(&abs));
     }
 
     #[test]
     fn unexpected_messages() {
         let mut r = Rig::new(&['a']);
         let frame = Message::Frame {
+            class: Keyboard,
             seq: 0,
             events: vec![key(A, 1)],
         };
         assert_eq!(r.km.on_message('a', &frame), Err(UnexpectedMessage));
-        let ack = Message::CapabilitiesAck { generation: 1 };
-        assert_eq!(r.km.on_message('z', &ack), Err(UnexpectedMessage));
+        assert_eq!(
+            r.km.on_message('z', &ack(Keyboard, 1)),
+            Err(UnexpectedMessage)
+        );
+        // A class the host never sent.
+        let abs = DeviceClass::Absolute(0);
+        assert_eq!(r.km.on_message('a', &ack(abs, 1)), Err(UnexpectedMessage));
     }
 
     #[test]
@@ -1006,5 +1164,118 @@ mod tests {
             sent(&r.press(A)).is_empty(),
             "nothing reaches the new session"
         );
+    }
+
+    #[test]
+    fn frames_keep_their_class() {
+        let mut r = Rig::new(&['a']);
+        let btn = key(BTN_LEFT, KEY_DOWN);
+        let mv = InputEvent::new(EV_REL, 0, 3);
+        assert_eq!(
+            r.frame_in(Pointer, &[btn, mv]),
+            [local(Pointer, vec![btn, mv])]
+        );
+        r.connect('a');
+        // The click is released on the host's pointer as focus leaves.
+        assert_eq!(
+            r.hotkey(),
+            [
+                local(Pointer, vec![key(BTN_LEFT, KEY_UP)]),
+                Focus(Client('a'))
+            ]
+        );
+        let out = r.frame_in(Pointer, &[mv]);
+        assert!(matches!(
+            &out[..],
+            [Send {
+                message: Message::Frame { class: Pointer, .. },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn switching_releases_on_every_class() {
+        let mut r = Rig::new(&['a']);
+        r.connect('a');
+        r.hotkey();
+        r.press(A);
+        r.frame_in(Pointer, &[key(BTN_LEFT, KEY_DOWN)]);
+        let out = r.hotkey();
+        let frames: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Send {
+                    message: Message::Frame { class, events, .. },
+                    ..
+                } => Some((*class, events.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                (Keyboard, vec![key(A, KEY_UP)]),
+                (Pointer, vec![key(BTN_LEFT, KEY_UP)])
+            ]
+        );
+        assert_eq!(out.last(), Some(&Focus(Host)));
+    }
+
+    #[test]
+    fn replayed_key1_goes_to_the_device_key1_is_on() {
+        // Meta held on the keyboard, then a click: the held-back Meta is
+        // replayed on the keyboard, not the pointer, so the keyboard's
+        // Meta release finds it there.
+        let mut r = Rig::new(&['a']);
+        assert!(r.press(META).is_empty());
+        let click = key(BTN_LEFT, KEY_DOWN);
+        assert_eq!(
+            r.frame_in(Pointer, &[click]),
+            [
+                local(Keyboard, vec![key(META, KEY_DOWN)]),
+                local(Pointer, vec![click])
+            ]
+        );
+        assert_eq!(r.release(META), [Local(vec![key(META, KEY_UP)])]);
+    }
+
+    #[test]
+    fn new_classes_go_to_connected_clients_without_leaving_the_cycle() {
+        let mut r = Rig::new(&['a', 'b']);
+        r.connect('a');
+        let mut touchpad = Capabilities::new();
+        touchpad
+            .insert_abs(0x35, crate::AbsInfo::default())
+            .unwrap();
+        let abs = DeviceClass::Absolute(0);
+        let mut out = vec![];
+        r.km.set_capabilities(abs, touchpad.clone(), r.now, &mut out)
+            .unwrap();
+        assert_eq!(
+            out,
+            [Send {
+                peer: 'a',
+                message: Message::Capabilities {
+                    class: abs,
+                    generation: 1,
+                    caps: touchpad
+                }
+            }]
+        );
+        // 'a' stays ready while the new class is pending.
+        assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a']);
+        r.km.on_message('a', &ack(abs, 1)).unwrap();
+        assert_eq!(r.km.next_deadline(), None);
+
+        // A client connecting now needs all three.
+        let mut out = vec![];
+        r.km.peer_up('b', r.now, &mut out);
+        assert_eq!(out.len(), 3);
+        r.km.on_message('b', &ack(Keyboard, 1)).unwrap();
+        r.km.on_message('b', &ack(Pointer, 1)).unwrap();
+        assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a']);
+        r.km.on_message('b', &ack(abs, 1)).unwrap();
+        assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a', 'b']);
     }
 }
