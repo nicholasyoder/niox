@@ -42,7 +42,8 @@ outside tests.
 - Multi-machine checks run on the libvirt VMs in `tools/testvm/`
   (see its README). Boot only what a test needs, and shut the VMs down
   afterward. Never touch the `fedora-testing` VM on the same libvirt
-  instance; it belongs to another project. `tools/dev/deploy.sh` pushes dev builds to machines over SSH.
+  instance; it belongs to another project. `tools/dev/deploy.sh` pushes
+  dev builds to machines over SSH.
 - Packaging: `./build.sh [rpm|deb]` writes to `target/dist/`. The version
   in `Cargo.toml` and the newest `debian/changelog` and `rpm/niox.spec`
   `%changelog` entries must match. Run `cargo audit` before each
@@ -61,7 +62,8 @@ Two long-lived branches:
   release itself needs (version bumps, packaging) on master, and merge
   master back into develop afterward.
 
-Don't force-push or rewrite published history.
+Commit and push finished work without asking first, to the branch
+above that fits. Don't force-push or rewrite published history.
 
 Commits are one logical unit each, usually one roadmap step, with the
 step's name as the subject. The body says what changed and why, grouped
