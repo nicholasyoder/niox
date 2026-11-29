@@ -2,6 +2,7 @@
  <defs>
   <style id="current-color-scheme" type="text/css">
    .ColorScheme-Text { color:#444444; }
+   .ColorScheme-Highlight { color:#3daee9; }
   </style>
  </defs>
  <path class="ColorScheme-Text" style="fill:currentColor" fill-rule="evenodd" d="M 8,0.5 A 7.5,7.5 0 1 0 8,15.5 A 7.5,7.5 0 1 0 8,0.5 Z M 8,1.9000000000000004 A 6.1,6.1 0 1 1 8,14.1 A 6.1,6.1 0 1 1 8,1.9000000000000004 Z"/>

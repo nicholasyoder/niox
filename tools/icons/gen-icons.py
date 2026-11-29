@@ -5,8 +5,9 @@ niox.svg is the full-color app icon. niox-symbolic.svg is the single-color
 tray icon: KDE recolors it through the current-color-scheme stylesheet, GTK
 through the -symbolic name. GTK's recoloring only fills shapes, so it must
 have no strokes. The tray also shows two variants of it:
-niox-focused-symbolic.svg (the disk filled, in a translucent shade of the
-same color) while the keyboard and mouse in use drive this machine, and
+niox-focused-symbolic.svg (the arrows in the palette's highlight color,
+through the stylesheet's ColorScheme-Highlight class) while the keyboard and
+mouse in use drive this machine, and
 niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached.
 Edit this script, not the SVGs, and rerun it.
 """
@@ -28,25 +29,26 @@ def circ(c, r, sweep=0):
     return f"M {c},{c-r} A {r},{r} 0 1 {sweep} {c},{c+r} A {r},{r} 0 1 {sweep} {c},{c-r} Z"
 def arrows(c, *a):
     return " ".join(arrow(c,*a,ang) for ang in (180,-SPREAD,SPREAD))
-STYLE = 'class="ColorScheme-Text" style="fill:currentColor"'
-def symbolic(name, opacity=1, disk=None):
-    # disk: the inner disk's opacity, if it's filled
-    fill = f'\n <path {STYLE} opacity="{disk}" d="{circ(8,6.1)}"/>' if disk else ""
-    body = f''' <path {STYLE} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>{fill}
- <path {STYLE} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
+def style(role):
+    return f'class="ColorScheme-{role}" style="fill:currentColor"'
+def symbolic(name, opacity=1, arrow_role="Text"):
+    # arrow_role: the stylesheet class the arrows take their color from
+    body = f''' <path {style("Text")} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>
+ <path {style(arrow_role)} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
     if opacity != 1:
         body = f' <g opacity="{opacity}">\n{body}\n </g>'
     open(f"{out}/{name}","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
  <defs>
   <style id="current-color-scheme" type="text/css">
    .ColorScheme-Text {{ color:#444444; }}
+   .ColorScheme-Highlight {{ color:#3daee9; }}
   </style>
  </defs>
 {body}
 </svg>
 ''')
 symbolic("niox-symbolic.svg")
-symbolic("niox-focused-symbolic.svg", disk=0.4)
+symbolic("niox-focused-symbolic.svg", arrow_role="Highlight")
 symbolic("niox-offline-symbolic.svg", opacity=0.4)
 # app icon: ring HSL(220,100,30), disk HSL(220,100,85), black arrows; ring lit from the top left, disk the opposite way so it looks inset
 open(f"{out}/niox.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" version="1.1">

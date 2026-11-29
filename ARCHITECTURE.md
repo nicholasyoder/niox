@@ -600,7 +600,8 @@ user session.
 - **Tray icon** — in niox-session, a StatusNotifierItem via `ksni`
   (D-Bus only, no GUI toolkit, so niox-session still runs with no
   display), built from the same view of nioxd as audio. Its icon is
-  `niox-symbolic`, `niox-focused-symbolic` (the disk filled) while the
+  `niox-symbolic`, `niox-focused-symbolic` (the arrows in the palette's
+  highlight color, the stylesheet's `ColorScheme-Highlight`) while the
   keyboard and mouse in use drive this machine (its own, with focus here
   rather than on a client, or a host's with its focus here), and
   `niox-offline-symbolic` while nioxd can't be reached (state icons, not

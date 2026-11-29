@@ -32,7 +32,7 @@ const SETTINGS: &str = "niox-settings";
 const ICON: &str = "niox-symbolic";
 /// While the keyboard and mouse in use drive this machine (its own, with
 /// focus here rather than on a client, or a host's with its focus here):
-/// the disk filled.
+/// the arrows in the palette's highlight color.
 const ICON_FOCUSED: &str = "niox-focused-symbolic";
 /// While nioxd can't be reached: faint.
 const ICON_OFFLINE: &str = "niox-offline-symbolic";
