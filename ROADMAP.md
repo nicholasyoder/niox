@@ -8,11 +8,10 @@ name. Each step should fit in roughly one working session; split any
 that turn out bigger. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design each step implements.
 
-**Current priority: choosing what's next.** Every scheduled step is
-done: keyboard/mouse reached Linux parity with NKMS and replaced it,
-and audio, the code review's follow-ups, and the tray icon and settings
-window shipped in 0.3.0. New steps come from *Explicitly deferred*
-below. Fedora is the primary target OS, with `.deb` packages kept as a
+**Current priority: keyboard/mouse follow-ups.** Keyboard/mouse
+reached Linux parity with NKMS and replaced it, and audio, the code
+review's follow-ups, and the tray icon and settings window shipped in
+0.3.0. Further steps come from *Explicitly deferred* below. Fedora is the primary target OS, with `.deb` packages kept as a
 secondary target. macOS is deferred (see below).
 
 ## Ground rules
@@ -104,6 +103,15 @@ editing the config file.
 - [x] **KM: clients know when they have focus** — the host tells clients when focus moves to or away from them.
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
+
+## Keyboard/mouse follow-ups
+
+- [ ] **KM: skip a client in the focus cycle** — a per-peer `skip` flag
+  that keeps a connected client out of the hotkey's cycle while it
+  stays connected (audio and explicit focus from `nioxctl` or the tray
+  still reach it). Set in the config, toggled live over the control
+  socket (`nioxctl`, the tray menu, and the settings window), and shown
+  in status.
 
 ## Explicitly deferred
 
