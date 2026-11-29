@@ -5,8 +5,8 @@ niox.svg is the full-color app icon. niox-symbolic.svg is the single-color
 tray icon: KDE recolors it through the current-color-scheme stylesheet, GTK
 through the -symbolic name. GTK's recoloring only fills shapes, so it must
 have no strokes. The tray also shows two variants of it:
-niox-shared-symbolic.svg (the disk tinted) while this machine's keyboard and
-mouse drive another machine, or another's drive this one, and
+niox-focused-symbolic.svg (the disk filled, in a translucent shade of the
+same color) while the keyboard and mouse in use drive this machine, and
 niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached.
 Edit this script, not the SVGs, and rerun it.
 """
@@ -46,7 +46,7 @@ def symbolic(name, opacity=1, disk=None):
 </svg>
 ''')
 symbolic("niox-symbolic.svg")
-symbolic("niox-shared-symbolic.svg", disk=0.4)
+symbolic("niox-focused-symbolic.svg", disk=0.4)
 symbolic("niox-offline-symbolic.svg", opacity=0.4)
 # app icon: ring HSL(220,100,30), disk HSL(220,100,85), black arrows; ring lit from the top left, disk the opposite way so it looks inset
 open(f"{out}/niox.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" version="1.1">

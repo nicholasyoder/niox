@@ -30,9 +30,10 @@ const SETTINGS: &str = "niox-settings";
 /// The tray icon, from the hicolor theme; panels recolor it. (Not an
 /// overlay for the states: Plasma draws a themed icon without one.)
 const ICON: &str = "niox-symbolic";
-/// While this machine's keyboard and mouse drive a client, or a host's
-/// drive this machine: the disk tinted.
-const ICON_SHARED: &str = "niox-shared-symbolic";
+/// While the keyboard and mouse in use drive this machine (its own, with
+/// focus here rather than on a client, or a host's with its focus here):
+/// the disk filled.
+const ICON_FOCUSED: &str = "niox-focused-symbolic";
 /// While nioxd can't be reached: faint.
 const ICON_OFFLINE: &str = "niox-offline-symbolic";
 
@@ -265,9 +266,9 @@ fn icon(model: &Model) -> &'static str {
     let Some(view) = &model.nioxd else {
         return ICON_OFFLINE;
     };
-    let driving = matches!(view.focus, Some(Target::Client(_)));
+    let here = view.focus == Some(Target::Host);
     let driven = by_role(view, Role::Host).any(|p| p.focused);
-    if driving || driven { ICON_SHARED } else { ICON }
+    if here || driven { ICON_FOCUSED } else { ICON }
 }
 
 /// The tooltip's lines, as plain text.
@@ -563,7 +564,7 @@ mod tests {
             ]
         );
         assert_eq!(summary(&model), ["Keyboard and mouse: this machine"]);
-        assert_eq!(icon(&model), ICON);
+        assert_eq!(icon(&model), ICON_FOCUSED);
 
         let (mut it, rx) = item();
         let items = menu(&model, true);
@@ -618,7 +619,7 @@ mod tests {
         assert_eq!(items[1..3], ["( ) This machine", "(o) desk"]);
         assert_eq!(items[4], "[x] Audio follows focus");
         assert_eq!(summary(&model), ["Keyboard and mouse: desk"]);
-        assert_eq!(icon(&model), ICON_SHARED);
+        assert_eq!(icon(&model), ICON);
 
         let (mut it, rx) = item();
         let MenuItem::Checkmark(follow) = &menu(&model, false)[3] else {
@@ -677,7 +678,7 @@ mod tests {
                 "away: disconnected",
             ]
         );
-        assert_eq!(icon(&model), ICON_SHARED);
+        assert_eq!(icon(&model), ICON_FOCUSED);
         if let Some(view) = &mut model.nioxd {
             view.peers[0].focused = false;
         }
