@@ -36,15 +36,6 @@ pub fn name(code: u16) -> String {
     }
 }
 
-/// The keys of `codes` joined for display, e.g. "Left Meta + Grave".
-pub fn combination(codes: &[u16]) -> String {
-    codes
-        .iter()
-        .map(|&c| name(c))
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
 /// What follows `LEFT`/`RIGHT` in a modifier's name (and the brace and
 /// arrow keys don't count).
 fn is_modifier(rest: &str) -> bool {
@@ -74,6 +65,5 @@ mod tests {
         assert_eq!(name(KeyCode::KEY_F12.code()), "F12");
         assert_eq!(name(KeyCode::KEY_SCROLLLOCK.code()), "Scroll Lock");
         assert_eq!(name(0x2ff), "key 767");
-        assert_eq!(combination(&[125, 41]), "Left Meta + Grave");
     }
 }

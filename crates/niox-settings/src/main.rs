@@ -13,12 +13,14 @@
 //! exits.
 
 mod app;
+mod fit;
 mod keys;
 mod link;
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use anyhow::Context as _;
 use clap::Parser;
@@ -29,9 +31,16 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
 use crate::app::Settings;
+use crate::fit::Fit;
 
 /// The Wayland app_id (and X11 class), matching niox-settings.desktop.
 const APP_ID: &str = "niox-settings";
+/// The window's width, enough for a public key and the peer table. Its
+/// height follows its contents ([`fit`]).
+const WIDTH: f32 = 640.0;
+/// The tallest the window grows on its own when the screen's size is
+/// unknown (Wayland doesn't say).
+const MAX_HEIGHT: f32 = 760.0;
 
 #[derive(Debug, Parser)]
 #[command(version, about = "niox settings window")]
@@ -52,8 +61,8 @@ fn main() -> anyhow::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_app_id(APP_ID)
             .with_title("niox Settings")
-            .with_inner_size([720.0, 640.0])
-            .with_min_inner_size([480.0, 360.0]),
+            .with_inner_size([WIDTH, 560.0])
+            .with_min_inner_size([480.0, fit::MIN_HEIGHT]),
         // Non-Latin peer names render from the system's fonts.
         system_font_fallback: true,
         ..eframe::NativeOptions::default()
@@ -64,18 +73,37 @@ fn main() -> anyhow::Result<()> {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let (commands, updates) = link::start(args.socket, move || ctx.request_repaint());
-            Ok(Box::new(Window(Settings::new(commands, updates))))
+            Ok(Box::new(Window {
+                settings: Settings::new(commands, updates),
+                fit: Fit::default(),
+            }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
     .context("running the window")
 }
 
-struct Window(Settings);
+struct Window {
+    settings: Settings,
+    fit: Fit,
+}
 
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| self.0.ui(ui));
+        let extra = egui::CentralPanel::default()
+            .show(ui, |ui| self.settings.ui(ui))
+            .inner;
+        let ctx = ui.ctx();
+        // The window's own size: its inner_rect is unknown on Wayland,
+        // where a window has no position.
+        let (size, monitor) = ctx.input(|i| (i.viewport_rect().size(), i.viewport().monitor_size));
+        let max = monitor.map_or(MAX_HEIGHT, |m| m.y * 0.8);
+        if let Some(height) = self.fit.step(size.y, extra, max, Instant::now()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size.x, height)));
+        }
+        if self.fit.waiting() {
+            ctx.request_repaint_after(fit::RETRY);
+        }
     }
 }
 

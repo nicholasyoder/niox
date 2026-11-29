@@ -628,7 +628,9 @@ user session.
   end's is refused as stale rather than applied to a file the user
   hasn't seen; a save from the window itself moves its other changes on
   to the new revision. nioxd's errors are shown by the field they name.
-  One instance runs at a time (an `flock` on
+  It opens at the height of its contents and follows them (the peer
+  form opening, a peer added) until the user sizes it, asking again when
+  a compositor drops the request. One instance runs at a time (an `flock` on
   `$XDG_RUNTIME_DIR/niox-settings.lock`; a second launch exits). Its
   Wayland app_id, `niox-settings`, matches its `.desktop` file, which
   carries niox's app icon; system fonts are loaded as a fallback so

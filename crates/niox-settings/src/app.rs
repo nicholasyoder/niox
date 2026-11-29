@@ -200,12 +200,20 @@ impl Settings {
         }
     }
 
-    /// Draws the window.
-    pub fn ui(&mut self, ui: &mut Ui) {
+    /// Draws the window. Once there's something to show beyond
+    /// "Connecting", returns how much taller (or, negative, shorter) it
+    /// would need to be to show everything without scrolling.
+    pub fn ui(&mut self, ui: &mut Ui) -> Option<f32> {
         self.receive();
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| self.contents(ui));
+        let settled = match &self.nioxd {
+            Nioxd::Connecting => false,
+            Nioxd::Down(_) => true,
+            Nioxd::Up(_) => self.config.is_some(),
+        };
+        settled.then(|| shown.content_size.y - shown.inner_rect.height())
     }
 
     fn contents(&mut self, ui: &mut Ui) {
@@ -236,20 +244,20 @@ impl Settings {
             }
         };
 
-        self.machine(ui, &status, config.as_ref());
-        ui.add_space(12.0);
+        section(ui, "This machine", |ui| {
+            self.machine(ui, &status, config.as_ref());
+        });
         if let Some(config) = &config {
-            self.peers(ui, &status, config);
-            ui.add_space(12.0);
-            self.hotkey(ui, &status, config);
-            ui.add_space(12.0);
-            self.audio(ui, status.focus.is_some(), config);
+            section(ui, "Peers", |ui| self.peers(ui, &status, config));
+            section(ui, "Hotkey", |ui| self.hotkey(ui, &status, config));
+            section(ui, "Audio", |ui| {
+                self.audio(ui, status.focus.is_some(), config);
+            });
         }
     }
 
     /// This machine: its public key, port, and nioxd's version.
     fn machine(&mut self, ui: &mut Ui, status: &Status, config: Option<&ConfigView>) {
-        ui.heading("This machine");
         egui::Grid::new("machine")
             .num_columns(2)
             .spacing([12.0, 6.0])
@@ -335,7 +343,6 @@ impl Settings {
 
     /// The peers: a row each, and the form to add or change one.
     fn peers(&mut self, ui: &mut Ui, status: &Status, config: &ConfigView) {
-        ui.heading("Peers");
         let busy = self.busy.is_some();
         let form_open = self.peer_form.is_some();
         if config.peers.is_empty() {
@@ -353,13 +360,14 @@ impl Settings {
                     ui.label("");
                     ui.end_row();
                     for peer in &config.peers {
-                        ui.label(&peer.name);
+                        ui.label(RichText::new(&peer.name).strong());
                         ui.label(&peer.address);
                         ui.label(match peer.role {
                             Role::Client => "client",
                             Role::Host => "host",
                         });
-                        ui.label(peer_state(status, peer));
+                        let (state, tone) = peer_state(status, peer);
+                        badge(ui, &state, tone);
                         ui.horizontal(|ui| {
                             if self.removing.as_ref() == Some(&peer.name) {
                                 ui.label("Remove?");
@@ -453,66 +461,70 @@ impl Settings {
         };
         let mut save = false;
         let mut cancel = false;
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.strong(match &form.original {
-                Some(peer) => format!("Change {}", peer.name),
-                None => "Add a peer".to_owned(),
-            });
-            ui.add_enabled_ui(!busy, |ui| {
-                egui::Grid::new("peer-form")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        let peer = &mut form.peer.value;
-                        text_field(ui, "Name", &mut peer.name, 200.0, about("name"));
-                        text_field(ui, "Address", &mut peer.address, 200.0, about("address"));
-                        text_field(
-                            ui,
-                            "Public key",
-                            &mut peer.public_key,
-                            380.0,
-                            about("public_key"),
-                        );
-                        ui.label("Role");
-                        ui.vertical(|ui| {
-                            ui.radio_value(
-                                &mut peer.role,
-                                Role::Client,
-                                "Client: this machine's keyboard and mouse drive it",
-                            );
-                            ui.radio_value(
-                                &mut peer.role,
-                                Role::Host,
-                                "Host: its keyboard and mouse drive this machine",
-                            );
-                            if let Some(text) = about("role") {
-                                error(ui, &text);
-                            }
-                        });
-                        ui.end_row();
-                    });
-                ui.weak(
-                    "The address is an IP or hostname, with a port if it isn't the \
-                     default. The public key is the one shown on that machine.",
-                );
-                ui.horizontal(|ui| {
-                    save = ui.button("Save").clicked();
-                    cancel = ui.button("Cancel").clicked();
-                    if busy {
-                        ui.spinner();
-                    }
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().window_fill)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.strong(match &form.original {
+                    Some(peer) => format!("Change {}", peer.name),
+                    None => "Add a peer".to_owned(),
                 });
+                ui.add_enabled_ui(!busy, |ui| {
+                    egui::Grid::new("peer-form")
+                        .num_columns(2)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            let peer = &mut form.peer.value;
+                            text_field(ui, "Name", &mut peer.name, 200.0, about("name"));
+                            text_field(ui, "Address", &mut peer.address, 200.0, about("address"));
+                            text_field(
+                                ui,
+                                "Public key",
+                                &mut peer.public_key,
+                                380.0,
+                                about("public_key"),
+                            );
+                            ui.label("Role");
+                            ui.vertical(|ui| {
+                                ui.radio_value(
+                                    &mut peer.role,
+                                    Role::Client,
+                                    "Client: this machine's keyboard and mouse drive it",
+                                );
+                                ui.radio_value(
+                                    &mut peer.role,
+                                    Role::Host,
+                                    "Host: its keyboard and mouse drive this machine",
+                                );
+                                if let Some(text) = about("role") {
+                                    error(ui, &text);
+                                }
+                            });
+                            ui.end_row();
+                        });
+                    ui.weak(
+                        "The address is an IP or hostname, with a port if it isn't the \
+                     default. The public key is the one shown on that machine.",
+                    );
+                    ui.horizontal(|ui| {
+                        save = ui.button("Save").clicked();
+                        cancel = ui.button("Cancel").clicked();
+                        if busy {
+                            ui.spinner();
+                        }
+                    });
+                });
+                if let Some(refusal) = &refusal
+                    && !["name", "address", "public_key", "role"]
+                        .contains(&peer_field(refusal.field.as_deref()).unwrap_or_default())
+                {
+                    error(ui, &refusal_text(refusal, &[], config));
+                }
+                if form.peer.revision != config.revision {
+                    stale_note(ui);
+                }
             });
-            if let Some(refusal) = &refusal
-                && !["name", "address", "public_key", "role"]
-                    .contains(&peer_field(refusal.field.as_deref()).unwrap_or_default())
-            {
-                error(ui, &refusal_text(refusal, &[], config));
-            }
-            if form.peer.revision != config.revision {
-                stale_note(ui);
-            }
-        });
         if cancel {
             self.peer_form = None;
             self.forget(&Form::Peer);
@@ -534,7 +546,6 @@ impl Settings {
 
     /// The hotkey, changed by capturing the new one.
     fn hotkey(&mut self, ui: &mut Ui, status: &Status, config: &ConfigView) {
-        ui.heading("Hotkey");
         let busy = self.busy.is_some();
         let hosts_clients = status.focus.is_some();
         egui::Grid::new("hotkey")
@@ -542,7 +553,7 @@ impl Settings {
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Switch focus");
-                ui.label(RichText::new(keys::combination(&config.hotkey)).strong());
+                keycaps(ui, &config.hotkey);
                 ui.end_row();
             });
         if !hosts_clients {
@@ -574,7 +585,7 @@ impl Settings {
             Capture::Got(draft) => {
                 ui.horizontal(|ui| {
                     ui.label("New hotkey:");
-                    ui.label(RichText::new(keys::combination(&draft.value)).strong());
+                    keycaps(ui, &draft.value);
                     if ui.add_enabled(!busy, egui::Button::new("Save")).clicked() {
                         let edit = Edit::Set(Setting::Hotkey(Some(draft.value.clone())));
                         self.send(Form::Hotkey, &draft.revision, vec![edit]);
@@ -596,7 +607,6 @@ impl Settings {
     /// Audio: on or off, and on a machine that hosts clients, the mode
     /// and the latency target (which are about playing clients' audio).
     fn audio(&mut self, ui: &mut Ui, hosts_clients: bool, config: &ConfigView) {
-        ui.heading("Audio");
         let busy = self.busy.is_some();
         let audio = config.audio;
         ui.add_enabled_ui(!busy, |ui| {
@@ -799,19 +809,84 @@ fn name_peers(text: &str, peers: &[PeerConfig]) -> String {
     out
 }
 
+/// How a peer is doing, for its state's color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Off,
+    Waiting,
+    Up,
+    /// Keyboard and mouse focus is involved.
+    Focus,
+}
+
 /// How `peer` is doing, by nioxd's status.
-fn peer_state(status: &Status, peer: &PeerConfig) -> String {
+fn peer_state(status: &Status, peer: &PeerConfig) -> (String, Tone) {
     let Some(live): Option<&PeerStatus> = status.peer(&peer.name) else {
-        return "not loaded yet".to_owned();
+        return ("not loaded yet".to_owned(), Tone::Waiting);
     };
     let focused_here = status.focus == Some(Target::Client(peer.name.clone()));
-    match (live.role, live.connected) {
-        (_, false) => "disconnected".to_owned(),
-        (Role::Client, true) if focused_here => "has focus".to_owned(),
-        (Role::Client, true) if !live.in_focus_cycle => "connecting".to_owned(),
-        (Role::Host, true) if live.focused => "controlling this machine".to_owned(),
-        (_, true) => "connected".to_owned(),
-    }
+    let (text, tone) = match (live.role, live.connected) {
+        (_, false) => ("disconnected", Tone::Off),
+        (Role::Client, true) if focused_here => ("has focus", Tone::Focus),
+        (Role::Client, true) if !live.in_focus_cycle => ("connecting", Tone::Waiting),
+        (Role::Host, true) if live.focused => ("controlling this machine", Tone::Focus),
+        (_, true) => ("connected", Tone::Up),
+    };
+    (text.to_owned(), tone)
+}
+
+/// `text` after a dot colored by `tone`.
+fn badge(ui: &mut Ui, text: &str, tone: Tone) {
+    let dark = ui.visuals().dark_mode;
+    let color = match tone {
+        Tone::Off => ui.visuals().weak_text_color(),
+        Tone::Waiting if dark => Color32::from_rgb(0xe0, 0xa0, 0x30),
+        Tone::Waiting => Color32::from_rgb(0xb0, 0x70, 0x00),
+        Tone::Up if dark => Color32::from_rgb(0x50, 0xc8, 0x78),
+        Tone::Up => Color32::from_rgb(0x1a, 0x8a, 0x40),
+        Tone::Focus => ui.visuals().hyperlink_color,
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 4.0, color);
+        ui.label(text);
+    });
+}
+
+/// A titled group around `add`'s widgets, as wide as the window.
+fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::group(ui.style())
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(6.0)
+        .inner_margin(12.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong().size(15.0));
+            ui.add_space(4.0);
+            add(ui);
+        });
+    ui.add_space(8.0);
+}
+
+/// The keys of a hotkey as keycaps, joined by "+".
+fn keycaps(ui: &mut Ui, codes: &[u16]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (i, &code) in codes.iter().enumerate() {
+            if i > 0 {
+                ui.label("+");
+            }
+            egui::Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(keys::name(code)).strong());
+                });
+        }
+    });
 }
 
 /// A labelled text field in a two-column grid, with `error` under it.
@@ -878,7 +953,9 @@ mod tests {
             let harness = Harness::builder()
                 .with_size([900.0, 1000.0])
                 .build_ui_state(
-                    |ui, s: &mut Settings| s.ui(ui),
+                    |ui, s: &mut Settings| {
+                        s.ui(ui);
+                    },
                     Settings::new(commands, received),
                 );
             Self {
@@ -1031,7 +1108,7 @@ mod tests {
         assert_eq!(t.value("Port"), "4777");
         assert!(t.shows("10.0.0.2"));
         assert!(t.shows("disconnected"));
-        assert!(t.shows("Left Meta + Grave"));
+        assert!(t.shows("Left Meta") && t.shows("Grave"));
         assert!(t.shows("Share audio with peers"));
         assert_eq!(t.value("Latency (ms)"), "200");
     }
@@ -1168,7 +1245,7 @@ mod tests {
         assert_eq!(t.sent(), Some(Command::CaptureHotkey));
         assert!(t.shows("Press the new hotkey"));
         t.send(Update::Hotkey(Ok(vec![29, 56])));
-        assert!(t.shows("Left Ctrl + Left Alt"));
+        assert!(t.shows("Left Ctrl") && t.shows("Left Alt"));
         t.click("Save");
         assert_eq!(
             t.edit(),
