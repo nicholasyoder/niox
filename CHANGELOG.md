@@ -5,7 +5,12 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
-## Unreleased
+## 0.3.0 — 2026-11-29
+
+A desktop control surface: a tray icon, a settings window, and config
+edits and hotkey capture over nioxd's control socket. The wire protocol
+is unchanged (transport version 4), so 0.3.0 and 0.2.2 machines work
+together.
 
 - **Config edits over the control socket**: `nioxctl peer add|set|remove`,
   `nioxctl set <field> <value>`, and `nioxctl unset <field>` change
@@ -18,8 +23,8 @@ and `debian/changelog` carry a one-line summary of each release.
   a key combination on the host's keyboards and prints its key codes,
   ready for `nioxctl set km.hotkey`. The keys pressed go nowhere else,
   and the current hotkey doesn't switch focus meanwhile.
-- **Tray icon** (niox-session): shows where keyboard/mouse focus is, or
-  on a client whether a host's focus is on it, and whether nioxd is
+- **Tray icon** (niox-session): fills in on the machine the keyboard
+  and mouse are driving, says where focus is, and shows whether nioxd is
   running. Its menu switches focus, mutes a client's audio (until
   niox-session restarts), and toggles audio following focus. With no
   tray on the desktop, it appears once there is one.

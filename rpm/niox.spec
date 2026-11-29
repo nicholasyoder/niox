@@ -174,6 +174,10 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/niox.svg
 
 %changelog
+* Sun Nov 29 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.0-1
+- Settings window (niox-settings subpackage), tray icon, config edits and
+  hotkey capture over the control socket.
+
 * Sat Nov 28 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.2.2-1
 - Review fixes: media keys follow focus, one virtual device per device
   class, transport rekeying and handshake hardening (wire protocol 4).
