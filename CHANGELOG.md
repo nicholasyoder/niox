@@ -23,6 +23,13 @@ and `debian/changelog` carry a one-line summary of each release.
   running. Its menu switches focus, mutes a client's audio (until
   niox-session restarts), and toggles audio following focus. With no
   tray on the desktop, it appears once there is one.
+- **Settings window** (the new `niox-settings` package): this machine's
+  public key and port, its peers (add, change, remove), the hotkey (set
+  by pressing it), and audio, in one window opened from the desktop's
+  menu or the tray icon. nioxd checks each change, and its errors show
+  next to the field; the window stays current while open, and a change
+  started before someone else's edit of the config isn't saved over it.
+  niox's app icon moves from niox-session to this package.
 - `nioxctl status` on a client shows a host whose focus is on it ("has
   focus here"). Hosts now tell clients when focus moves to or away from
   them; an older client ignores this.

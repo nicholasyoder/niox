@@ -31,3 +31,22 @@ Description: niox audio: the optional per-user service
  the tray icon. It's a separate package so that keyboard/mouse-only
  installs don't need libroc or libpipewire. The user unit is enabled
  for every user and starts for members of the niox group.
+
+Package: niox-settings
+Architecture: any
+# winit, glutin, and the system font fallback dlopen these, so shlibs
+# can't find them: EGL and GL (with Mesa's drivers), Wayland, X11 for X11
+# sessions, xkbcommon, and fontconfig.
+Depends: niox (= ${binary:Version}), libegl1, libgl1, libegl-mesa0,
+ libgl1-mesa-dri, libwayland-client0, libwayland-egl1, libxkbcommon0,
+ libxkbcommon-x11-0, libx11-xcb1, libxcursor1, libxi6, libfontconfig1,
+ hicolor-icon-theme, ${shlibs:Depends}, ${misc:Depends}
+# niox's app icon (niox.svg) was niox-session's through 0.2.2.
+Replaces: niox-session (<< 0.2.3~)
+Description: niox's settings window
+ niox-settings is niox's settings window: this machine's public key and
+ port, its peers, the focus hotkey (set by pressing it), and audio. It
+ talks to nioxd over its local socket, so its user must be in the niox
+ group, and nioxd validates and writes every change. The tray icon opens
+ it. It's a separate package so that machines without a desktop don't
+ need its graphics libraries; nioxctl does the same from the command line.

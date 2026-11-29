@@ -26,6 +26,8 @@ BuildRequires:  firewalld-filesystem
 BuildRequires:  pkgconfig(roc) >= 0.4
 BuildRequires:  pkgconfig(libpipewire-0.3)
 BuildRequires:  clang-devel
+# Checks niox-settings' .desktop file.
+BuildRequires:  desktop-file-utils
 
 Requires:       firewalld-filesystem
 Requires(post): firewalld-filesystem
@@ -56,6 +58,33 @@ the tray icon. It's a separate package so that keyboard/mouse-only
 installs don't need libroc or libpipewire. The user unit is enabled for
 every user and starts for members of the niox group.
 
+%package settings
+Summary:        niox's settings window
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+Requires:       hicolor-icon-theme
+# winit, glutin, and the system font fallback dlopen these, so they aren't
+# found automatically: EGL and GL (with a driver), Wayland, X11 for X11
+# sessions, xkbcommon, and fontconfig.
+Requires:       libglvnd-egl
+Requires:       libglvnd-glx
+Requires:       mesa-dri-drivers
+Requires:       libwayland-client
+Requires:       libwayland-egl
+Requires:       libxkbcommon
+Requires:       libxkbcommon-x11
+Requires:       libX11-xcb
+Requires:       libXcursor
+Requires:       libXi
+Requires:       fontconfig
+
+%description settings
+niox-settings is niox's settings window: this machine's public key and
+port, its peers, the focus hotkey (set by pressing it), and audio. It
+talks to nioxd over its local socket, so its user must be in the niox
+group, and nioxd validates and writes every change. The tray icon opens
+it. It's a separate package so that machines without a desktop don't need
+its graphics libraries; nioxctl does the same from the command line.
+
 %prep
 %autosetup -n %{name}-%{version}
 tar -xzf %{SOURCE1}
@@ -69,7 +98,7 @@ directory = "vendor"
 EOF
 
 %build
-cargo build --release --frozen --offline -p nioxd -p nioxctl -p niox-session
+cargo build --release --frozen --offline -p nioxd -p nioxctl -p niox-session -p niox-settings
 
 %install
 install -Dm755 target/release/nioxd %{buildroot}%{_bindir}/nioxd
@@ -77,6 +106,8 @@ install -Dm755 target/release/nioxctl %{buildroot}%{_bindir}/nioxctl
 install -Dm755 target/release/niox-session %{buildroot}%{_bindir}/niox-session
 install -Dm644 dist/nioxd.service %{buildroot}%{_unitdir}/nioxd.service
 install -Dm644 dist/niox-session.service %{buildroot}%{_userunitdir}/niox-session.service
+install -Dm755 target/release/niox-settings %{buildroot}%{_bindir}/niox-settings
+install -Dm644 dist/niox-settings.desktop %{buildroot}%{_datadir}/applications/niox-settings.desktop
 install -Dm644 dist/icons/niox.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/niox.svg
 for icon in niox niox-shared niox-offline; do
     install -Dm644 dist/icons/$icon-symbolic.svg \
@@ -87,6 +118,9 @@ install -Dm644 dist/niox.firewalld.xml %{buildroot}%{_prefix}/lib/firewalld/serv
 # nioxd writes niox.toml (with a fresh keypair) on first start. It's not a
 # packaged file, so upgrades and removal never touch it.
 install -dm755 %{buildroot}%{_sysconfdir}/niox
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/niox-settings.desktop
 
 %post
 %firewalld_reload
@@ -131,8 +165,13 @@ fi
 %license LICENSE
 %{_bindir}/niox-session
 %{_userunitdir}/niox-session.service
-%{_datadir}/icons/hicolor/scalable/apps/niox.svg
 %{_datadir}/icons/hicolor/symbolic/apps/niox*-symbolic.svg
+
+%files settings
+%license LICENSE
+%{_bindir}/niox-settings
+%{_datadir}/applications/niox-settings.desktop
+%{_datadir}/icons/hicolor/scalable/apps/niox.svg
 
 %changelog
 * Sat Nov 28 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.2.2-1

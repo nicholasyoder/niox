@@ -1,0 +1,30 @@
+[package]
+name = "niox-settings"
+description = "niox's settings window: an egui front end on nioxd's control socket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+# Key names for the hotkey's evdev codes.
+evdev = "0.13.2"
+niox-ipc.workspace = true
+nix = { version = "0.29", features = ["fs"] }
+tracing = "0.1.44"
+tracing-journald = "0.3.2"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# eframe's winit, for one feature: the title bar winit draws where the
+# compositor draws none (GNOME on Wayland). eframe leaves it out.
+winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
+
+[dev-dependencies]
+egui_kittest = "0.37.0"
+
+[lints]
+workspace = true

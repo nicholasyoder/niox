@@ -18,9 +18,9 @@ niox replaces [NKMS](https://github.com/nicholasyoder/nkms)
 **Status:** keyboard/mouse (multiple clients, device hot-plug, login
 screen) and audio (each client's output mixed on the host, optionally
 following focus) are done, packaged as RPMs and
-`.deb`s, with a tray icon for switching focus and muting clients. Next
-up is a settings window; until then, setup is a TOML file and
-`nioxctl`. Linux only: Fedora is the primary target,
+`.deb`s, with a tray icon for switching focus and muting clients and a
+settings window for pairing and setup (or `nioxctl`, on a machine with
+no desktop). Linux only: Fedora is the primary target,
 Debian secondary, and macOS is deferred. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design and
 [ROADMAP.md](ROADMAP.md) for progress.
@@ -36,7 +36,7 @@ A Cargo workspace; crates are added as the roadmap reaches them.
 - `crates/niox-roc` -- bindings to libroc (Roc's audio encoder/decoder)
 - `crates/niox-transport` -- encrypted UDP transport shared by subsystems
 - `crates/niox-ipc` -- local control channel (nioxd listens; niox-session and nioxctl connect)
-- `crates/niox-settings` -- egui settings window (planned)
+- `crates/niox-settings` -- egui settings window over the nioxd control socket
 - `crates/niox-config` -- shared TOML config
 
 ## Development
@@ -70,6 +70,20 @@ Then, on each machine:
    `nioxctl reload`).
 4. Fedora: `sudo firewall-cmd --permanent --add-service=niox && sudo firewall-cmd --reload`
    to open UDP 4777.
+
+### Settings window
+
+On a desktop, the `niox-settings` package (`sudo dnf install
+niox-settings-*.rpm`, or `sudo apt install ./niox-settings_*.deb`) does
+steps 2 and 3 in a window: "niox Settings" in the desktop's menu, or
+"Settings…" in the tray icon's. It shows this machine's public key (with
+a button to copy it), adds, changes, and removes peers, sets the hotkey
+by pressing it, and changes the audio settings. Like `nioxctl`, it needs
+its user in the `niox` group, and nioxd checks every change, so an
+invalid one is shown next to its field and not saved. It stays current
+while open, including after a hand edit of the file; a change started
+before a hand edit isn't saved over it. It's a separate package so that
+machines without a desktop don't need its graphics libraries.
 
 ### Audio
 

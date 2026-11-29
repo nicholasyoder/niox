@@ -120,28 +120,7 @@ editing the config file.
 
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session (`tray.rs`): `niox-symbolic`, `niox-shared-symbolic` (focus on a client, or a host's focus here), or `niox-offline-symbolic` (nioxd unreachable), with a tooltip saying where focus is; menu to switch focus, mute clients (runtime, in niox-session's audio plan), toggle follow-focus (an `audio.mode` edit), and open `niox-settings` once installed (`systemd-run --user`); icons in hicolor with niox-session's subpackage. Verified on the KDE VM: focus, mute, and follow-focus from the menu, all three icons, back after a plasmashell restart, offline while nioxd is stopped, and KM unaffected by `kill -9` of niox-session; on GNOME without a tray host it waits quietly.
 
-- [ ] **Settings window** (`niox-settings`) — a separate binary using
-  egui (`eframe`, glow backend), launched from the tray, talking to
-  nioxd's socket directly:
-  - Sections for this machine (public key with copy, port), peers (add,
-    edit, remove), the hotkey (set by capture), and audio (enable, mode,
-    latency). nioxd's validation errors show next to the field.
-  - Subscribes for status and repaints on each event
-    (`request_repaint`), so it stays current while open, including
-    after hand edits.
-  - One instance at a time (a lock in `$XDG_RUNTIME_DIR`; a second
-    launch just exits). Wayland app_id `niox-settings` with a matching
-    `.desktop` file and icon. System fonts loaded as a fallback so
-    non-Latin peer names render.
-  - Its own subpackage, so machines without a desktop don't pull in its
-    dependencies. UI tests with `egui_kittest` in `cargo test`.
-
-  *Verification*: on the VMs, pair a new client entirely from the
-  window, change the hotkey by capture and use it, and toggle the audio
-  mode. Hand-edit the config while the window is open and confirm it
-  refreshes, and that saving a change made before the hand edit is
-  refused. Installs from both the RPM and the `.deb` and launches from
-  the desktop menu.
+- [x] **Settings window** — `niox-settings` (egui, `eframe` glow), its own subpackage with a `.desktop` file and niox's app icon: this machine's key (copy) and port, peers (add, change, remove), the hotkey by capture, and audio, with nioxd's errors by their field; follows status and rereads the config every 2s, and a change keeps the revision it started from so one predating a hand edit is refused; one instance (`flock` in `$XDG_RUNTIME_DIR`); `egui_kittest` tests. Verified on the VMs: paired client-a with the host from both windows, captured and used a new hotkey, toggled the audio mode, refreshed on a hand edit and refused the older change, and installed from the RPM and the `.deb` and launched from GNOME's menu on Fedora and Debian.
 
 ## Explicitly deferred
 

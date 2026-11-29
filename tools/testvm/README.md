@@ -88,6 +88,10 @@ All verified working:
   and under `stress-ng --cpu $(nproc)`, with `km-latency.py` on the VMs
   (see its docstring). Needs `niox-host` and `niox-client-a` running and
   paired, and `stress-ng` installed on both.
+- Drive niox-settings: `a11y.py` (see its docstring) lists the window's
+  widgets over AT-SPI, clicks buttons, and focuses fields to type into
+  with `virsh send-key`. Launch the window from the desktop's menu, or
+  over SSH with `systemd-run --user niox-settings` as the tray does.
 - Serial console (e.g. a stuck kickstart): `python3 -I serial-peek.py <vm> [secs]`.
 - Reset: `virsh snapshot-revert <vm> clean` (snapshot taken shut off,
   right after install; then `virsh start <vm>`).

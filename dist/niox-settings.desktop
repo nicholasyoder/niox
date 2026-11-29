@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=niox Settings
+GenericName=Keyboard and Mouse Sharing
+Comment=Configure sharing this machine's keyboard, mouse, and audio with others
+Exec=niox-settings
+Icon=niox
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=keyboard;mouse;share;kvm;peers;hotkey;audio;
+StartupNotify=true
+StartupWMClass=niox-settings

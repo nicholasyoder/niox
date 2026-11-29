@@ -77,7 +77,7 @@ build_deb() {
             fi
             export PATH=/root/.cargo/bin:\$PATH
             dpkg-buildpackage -us -uc -b
-            cp ../niox_*.deb ../niox-session_*.deb /out/
+            cp ../niox_*.deb ../niox-session_*.deb ../niox-settings_*.deb /out/
         "
 }
 

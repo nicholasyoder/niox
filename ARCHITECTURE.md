@@ -614,11 +614,25 @@ user session.
   the item waits on the session bus and appears once a host does; a
   host that restarts gets it again.
 - **Settings window** — `niox-settings`, a separate egui (`eframe`,
-  glow backend) binary that the tray launches. Keeping it out of
-  niox-session means no GUI toolkit in the long-running audio process,
-  and a crash in it can't touch audio. It talks to the socket directly,
-  subscribes for status so it stays current, and runs one instance at a
-  time.
+  glow backend) binary that the tray launches, in a subpackage of its
+  own so headless machines don't pull in its graphics libraries.
+  Keeping it out of niox-session means no GUI toolkit in the
+  long-running audio process, and a crash in it can't touch audio. It
+  talks to the socket directly from threads of its own, so the UI never
+  blocks on it: one subscribes for status (reconnecting with backoff),
+  one rereads the config after a reload event, after each edit, and
+  every 2s (a hand edit changes the file with no event), and each
+  request (an edit, a hotkey capture) runs over a connection of its own.
+  A change being made keeps the config revision it started from and
+  saves against it, so one started before a hand edit or another front
+  end's is refused as stale rather than applied to a file the user
+  hasn't seen; a save from the window itself moves its other changes on
+  to the new revision. nioxd's errors are shown by the field they name.
+  One instance runs at a time (an `flock` on
+  `$XDG_RUNTIME_DIR/niox-settings.lock`; a second launch exits). Its
+  Wayland app_id, `niox-settings`, matches its `.desktop` file, which
+  carries niox's app icon; system fonts are loaded as a fallback so
+  non-Latin peer names render.
 
 ## Repo structure
 
@@ -639,7 +653,7 @@ niox/
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)
     niox-transport/    # Noise handshake + AEAD-wrapped UDP, shared by subsystems
     niox-ipc/          # UDS control channel (nioxd <-> niox-session/nioxctl)
-    niox-settings/     # bin: egui settings window over the nioxd socket (planned)
+    niox-settings/     # bin: egui settings window over the nioxd socket
     niox-config/       # shared TOML config loading
 ```
 
