@@ -8,11 +8,12 @@ name. Each step should fit in roughly one working session; split any
 that turn out bigger. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design each step implements.
 
-**Current priority: the code review's follow-ups, then the tray icon
-and settings window.** Keyboard/mouse has reached Linux parity with
-NKMS and replaced it, and audio is done. Fedora is the primary target
-OS, with `.deb` packages kept as a secondary target. macOS is deferred
-(see below).
+**Current priority: choosing what's next.** Every scheduled step is
+done: keyboard/mouse reached Linux parity with NKMS and replaced it,
+and audio, the code review's follow-ups, and the tray icon and settings
+window shipped in 0.3.0. New steps come from *Explicitly deferred*
+below. Fedora is the primary target OS, with `.deb` packages kept as a
+secondary target. macOS is deferred (see below).
 
 ## Ground rules
 
@@ -73,35 +74,21 @@ alike, ordered by severity and by what each one unblocks. All of it
 comes before the tray and settings window. The review finding each item
 came from is named in parentheses.
 
-- [x] **Reload without `[identity]` re-keys a running nioxd** — reload uses `niox_config::read`, which never writes; first run writes through a symlink; reloads are serialized. (CP-1.)
-
-- [x] **Hot-plug stalls all input while the passthrough device is recreated** — the new passthrough device is built, and the old one destroyed, outside the `host::State` lock; only the swap happens under it. (KM-2.)
-
-- [x] **nioxd: reload tests** — the reload diff is a pure function (`km/reload.rs`) with unit tests for each kind of peer change and the host side starting and stopping; a loopback test renames and readdresses a connected peer and keeps its session. (XC-1.)
-
-- [x] **Verify the unioned virtual device on a touchpad host** — confirmed with a uinput clickpad (`tools/testvm/fake-touchpad.py`) on the host VM: `niox virtual input` on host and client turns `ID_INPUT_TOUCHPAD` (no `ID_INPUT_MOUSE`), libinput `pointer gesture` with no keyboard, 1524x1638 mm, and libinput drops all its keys and relative motion though evdev still gets them. (KM-1, high.)
-
-- [x] **KM: one virtual device per device class** — `DeviceClass` (keyboard, relative pointer, each distinct absolute device up to 16) with capabilities unioned only within a class, a class byte on every KM message and per-class generations and acks, `niox virtual keyboard`/`pointer`/`absolute N` devices on host and client, and transport `PROTOCOL_VERSION` 2 (prologue v2) for the wire change. (KM-1.)
-
-- [x] **Transport: init MAC and rate limit** — inits end in a 16-byte MAC keyed per peer pair from the static-static DH (`PeerKey`), checked before any DH, so a forged init costs N keyed hashes and no DH, and a genuine one a single `respond`; inits answered capped at 20/s by a global token bucket; `PROTOCOL_VERSION` 3 (prologue v3); version-mismatched datagrams logged at `warn`, rate-limited per source. (TR-1.)
-
-- [x] **Media keys on separate evdev nodes aren't captured** — a node with keys that isn't a keyboard or mouse is captured as a companion of a keyboard sharing its `phys` (less the trailing `/inputN`) and `uniq`, so "Consumer Control"/"System Control" keys follow focus while standalone nodes (power button, lid switch) stay on the host; verified on the VMs with uinput fakes (`tools/testvm/fake-keyboard.py`). (KM-4, medium.)
-
-- [x] **Measure KM latency under CPU load** — measured on the VMs (`tools/testvm/km-latency.sh`, 2×3000 frames per case): under `stress-ng --cpu $(nproc)` the stock unit keeps p50 under 120µs and p99 under 0.75ms, with a worst frame of 2.2ms; `Nice=-10` changes nothing consistently; `CPUSchedulingPolicy=fifo` cuts p99 to about 0.13ms and the worst to 1ms, too little to be felt for giving up `RestrictRealtime=yes`, so the unit is unchanged. (KM-3, low.)
-
-- [x] **Transport: rekeying** — the session's initiator re-handshakes after `Timers::rekey_after` (2 minutes); inits name the session they replace and responses say whether the responder still had it (`Session::continues`), so a rekey swaps sessions with no `Down`/`Up` while the old one receives until 500ms after the peer is heard on the new; while down, answering an init keeps this side's own pending handshake and the first to complete wins; `PROTOCOL_VERSION` 4 (prologue v4). (TR-2, TR-3.)
-
-- [x] **Audio: a PipeWire restart loses the default output to put back** — what the niox sink replaced is carried across PipeWire connections in `run`; a claim that finds the key naming the niox sink puts back the carried value, anything else is the user's newer choice. (AU-1.)
-
-- [x] **Audio: a host with no output remakes its player every few seconds** — a player waits for an output (`node.linger`) instead of being removed as idle, dropping audio until linked and warning once. (AU-2.)
-
-- [x] **Transport: replies follow an old datagram's source** — `Session::open` reports whether a datagram's counter is the newest; the route moves only on those, and never on a replaced session's stragglers once the peer is heard on the new one. (TR-4.)
-
-- [x] **One user can take every control connection** — the control socket caps connections at 16 per uid (from `SO_PEERCRED`), root exempt, under the overall 64. (CP-2.)
-
-- [x] **Sandbox niox-session's user unit** — `NoNewPrivileges`, `LockPersonality`, `RestrictSUIDSGID`, native syscalls only, `AF_UNIX` only, `MemoryDenyWriteExecute`, `RestrictNamespaces`; exposure 9.4 to 7.4. (XC-2.)
-
-- [x] **Review cleanups** — the KM timer thread sleeps until the next capabilities resend (an eventfd from `State::step` wakes it when one moves earlier), with none pending it never wakes; `Status` has one constructor (`km::status`, config plus an optional live view) and the handler updates published peers by config index under the router lock; niox-config/niox-transport use `snow`'s `x25519-dalek` 2 (curve25519-dalek 4) and `getrandom` 0.3, niox-roc pipewire-rs's `bindgen` 0.72, and CLAUDE.md has `cargo audit` before each release; KM-5 moved to *Explicitly deferred*. (KM-6, KM-7, XC-3.)
+- [x] **Reload without `[identity]` re-keys a running nioxd** — reload never writes the config, and reloads are serialized. (CP-1.)
+- [x] **Hot-plug stalls all input while the passthrough device is recreated** — the passthrough device is rebuilt outside the state lock. (KM-2.)
+- [x] **nioxd: reload tests** — the reload diff is a pure, unit-tested function, plus a loopback test. (XC-1.)
+- [x] **Verify the unioned virtual device on a touchpad host** — confirmed with a fake clickpad that libinput drops the union's keys and motion. (KM-1, high.)
+- [x] **KM: one virtual device per device class** — separate keyboard, pointer, and absolute virtual devices; transport version 2. (KM-1.)
+- [x] **Transport: init MAC and rate limit** — a per-peer MAC on inits checked before any DH, and a global rate limit; transport version 3. (TR-1.)
+- [x] **Media keys on separate evdev nodes aren't captured** — companion key nodes are captured with the keyboard sharing their `phys` and `uniq`. (KM-4, medium.)
+- [x] **Measure KM latency under CPU load** — p99 under 0.75ms under full CPU load; the unit is unchanged. (KM-3, low.)
+- [x] **Transport: rekeying** — sessions re-handshake every 2 minutes with no `Down`/`Up`; transport version 4. (TR-2, TR-3.)
+- [x] **Audio: a PipeWire restart loses the default output to put back** — the replaced default is carried across PipeWire connections. (AU-1.)
+- [x] **Audio: a host with no output remakes its player every few seconds** — a player waits for an output instead of being removed. (AU-2.)
+- [x] **Transport: replies follow an old datagram's source** — the route moves only on a session's newest counter. (TR-4.)
+- [x] **One user can take every control connection** — 16 control connections per uid, root exempt. (CP-2.)
+- [x] **Sandbox niox-session's user unit** — systemd hardening, exposure 9.4 to 7.4. (XC-2.)
+- [x] **Review cleanups** — the KM timer thread sleeps until needed, one `Status` constructor, deduplicated crypto deps; KM-5 deferred. (KM-6, KM-7, XC-3.)
 
 ## Tray + settings window
 
@@ -112,15 +99,11 @@ There's no network-facing control. A headless machine, or one at the
 login screen, is configured with `nioxctl` (over SSH if need be) or by
 editing the config file.
 
-- [x] **Control API: config edits** — `config` (the editable config, no private key, with a revision hashing the file) and `edit` (add/change/remove a peer, set/unset `[transport]`/`[km]`/`[audio]` fields, all or none) on the control socket; nioxd applies edits with `toml_edit` (`niox_config::edit`), validates, writes atomically, and reloads under the reload lock, refusing stale or invalid edits (`field`/`stale` on the error) with the file untouched; `nioxctl config`, `peer add|set|remove`, `set`, `unset`.
-
-- [x] **Control API: hotkey capture** — `capture_hotkey` on the control socket reports the next combination pressed on the host's keyboards as evdev codes in press order, once all its keys are up (`niox_km::HotkeyCapture`, ahead of the hotkey matcher: its keys reach no target and the current hotkey can't switch; keys held at the start and buttons pass); it times out (10s default, 60s max) and is cancelled when its connection closes; `nioxctl hotkey capture`; verified on the VMs with `virsh send-key`.
-
-- [x] **KM: clients know when they have focus** — the host sends a client a numbered `focus` message (KM kind 4, acked by kind 5, resent with the capabilities backoff) as focus moves to or away from it; host peers' status has `focused`, and `nioxctl status` shows "has focus here". Older clients drop the messages, so the transport version is unchanged.
-
-- [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session (`tray.rs`): `niox-symbolic`, `niox-shared-symbolic` (focus on a client, or a host's focus here), or `niox-offline-symbolic` (nioxd unreachable), with a tooltip saying where focus is; menu to switch focus, mute clients (runtime, in niox-session's audio plan), toggle follow-focus (an `audio.mode` edit), and open `niox-settings` once installed (`systemd-run --user`); icons in hicolor with niox-session's subpackage. Verified on the KDE VM: focus, mute, and follow-focus from the menu, all three icons, back after a plasmashell restart, offline while nioxd is stopped, and KM unaffected by `kill -9` of niox-session; on GNOME without a tray host it waits quietly.
-
-- [x] **Settings window** — `niox-settings` (egui, `eframe` glow), its own subpackage with a `.desktop` file and niox's app icon: this machine's key (copy) and port, peers (add, change, remove), the hotkey by capture, and audio, with nioxd's errors by their field; follows status and rereads the config every 2s, and a change keeps the revision it started from so one predating a hand edit is refused; one instance (`flock` in `$XDG_RUNTIME_DIR`); `egui_kittest` tests. Verified on the VMs: paired client-a with the host from both windows, captured and used a new hotkey, toggled the audio mode, refreshed on a hand edit and refused the older change, and installed from the RPM and the `.deb` and launched from GNOME's menu on Fedora and Debian.
+- [x] **Control API: config edits** — `config` and `edit` on the control socket, applied with `toml_edit` and refused when stale or invalid; `nioxctl config`, `peer`, `set`, `unset`.
+- [x] **Control API: hotkey capture** — `capture_hotkey` reports the next combination pressed on the host; `nioxctl hotkey capture`.
+- [x] **KM: clients know when they have focus** — the host tells clients when focus moves to or away from them.
+- [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
+- [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
 
 ## Explicitly deferred
 
@@ -156,4 +139,4 @@ everything else. Pick these up between steps.
 - [x] **Flaky transport endpoint tests: port reuse race** — tests keep the socket they bound instead of rebinding its port.
 - [x] **Audio: lip sync on clients** — the niox sink reports its latency so players can hold video back.
 - [x] **Audio: lip sync counts the host's output** — the host sends back its playback delay, and the sink adds it.
-- [x] **KM: absolute state isn't synced to a client on focus switch** — the host keeps each absolute class's axis and slot values (seeded with `EVIOCGABS`/`EVIOCGMTSLOTS`) and sends them before a target's first frame; verified with a repeated tap on the VMs.
+- [x] **KM: absolute state isn't synced to a client on focus switch** — the host sends each absolute class's state before a target's first frame.
