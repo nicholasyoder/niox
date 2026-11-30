@@ -42,6 +42,8 @@ pub enum Form {
     Latency,
     /// The peer form (adding one or changing one).
     Peer,
+    /// Toggling a peer's skip flag in the peer table.
+    SkipPeer(String),
     /// Removing the named peer.
     RemovePeer(String),
 }
@@ -170,14 +172,16 @@ fn follow(socket: &Path, out: &Out, refresh: &Sender<()>) {
     }
 }
 
-/// Applies `event` to `status`. True if it replaced the whole status,
-/// as after a reload, so the config may have changed.
+/// Applies `event` to `status`. True if the config may have changed
+/// (a full status replacement, or a peer's `skip` flag changing).
 fn apply(status: &mut Status, event: Event) -> bool {
     match event {
         Event::Focus { focus } => status.focus = Some(focus),
         Event::Peer(peer) => {
             if let Some(p) = status.peers.iter_mut().find(|p| p.name == peer.name) {
+                let config_changed = p.skip != peer.skip;
                 *p = peer;
+                return config_changed;
             }
         }
         Event::Status(new) => {

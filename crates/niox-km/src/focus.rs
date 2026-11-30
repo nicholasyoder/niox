@@ -8,20 +8,30 @@ pub enum Target<P> {
     Client(P),
 }
 
-/// Focus targets in cycling order: the host, then each available client in
-/// configured order, then back to the host.
+/// Focus targets in cycling order: the host, then each available,
+/// unskipped client in configured order, then back to the host.
 ///
 /// Focus is tracked by identity, not position, so clients joining or
 /// leaving never shift focus to a different machine. Clients that aren't
-/// available (not connected, or not ready to play input) are skipped. If
-/// the focused client becomes unavailable, focus returns to the host:
-/// input lands on the machine you're sitting at rather than on another
-/// client. (NKMS moved it to the next client in the list instead.)
+/// available (not connected, or not ready to play input) are skipped. A
+/// client marked skipped stays available for explicit [`FocusRing::focus`]
+/// but is omitted from [`FocusRing::advance`]. If the focused client
+/// becomes unavailable, focus returns to the host: input lands on the
+/// machine you're sitting at rather than on another client. (NKMS moved it
+/// to the next client in the list instead.)
 #[derive(Debug, Clone)]
 pub struct FocusRing<P> {
-    /// Every configured client in order, with whether it's available.
-    clients: Vec<(P, bool)>,
+    /// Every configured client in order, with whether it's available and
+    /// whether the hotkey skips it.
+    clients: Vec<Entry<P>>,
     focused: Target<P>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Entry<P> {
+    peer: P,
+    available: bool,
+    skipped: bool,
 }
 
 /// A focus request for a client that isn't configured or isn't available.
@@ -30,13 +40,17 @@ pub struct FocusRing<P> {
 pub struct Unavailable;
 
 impl<P: Copy + Eq> FocusRing<P> {
-    /// A ring over `clients` (in cycling order), none of them available yet.
-    /// Duplicates are ignored.
+    /// A ring over `clients` (in cycling order), none of them available or
+    /// skipped yet. Duplicates are ignored.
     pub fn new(clients: impl IntoIterator<Item = P>) -> Self {
-        let mut list: Vec<(P, bool)> = Vec::new();
-        for p in clients {
-            if !list.iter().any(|&(q, _)| q == p) {
-                list.push((p, false));
+        let mut list: Vec<Entry<P>> = Vec::new();
+        for peer in clients {
+            if !list.iter().any(|e| e.peer == peer) {
+                list.push(Entry {
+                    peer,
+                    available: false,
+                    skipped: false,
+                });
             }
         }
         Self {
@@ -49,26 +63,49 @@ impl<P: Copy + Eq> FocusRing<P> {
         self.focused
     }
 
+    /// Whether `client` is configured and ready to take focus (including
+    /// when skipped in the hotkey's cycle).
     pub fn is_available(&self, client: P) -> bool {
-        self.clients.iter().any(|&(p, up)| p == client && up)
+        self.clients.iter().any(|e| e.peer == client && e.available)
+    }
+
+    /// Whether `client` is configured and skipped in the hotkey's cycle.
+    pub fn is_skipped(&self, client: P) -> bool {
+        self.clients.iter().any(|e| e.peer == client && e.skipped)
+    }
+
+    /// Whether `client` is available and visited by [`FocusRing::advance`].
+    pub fn is_in_cycle(&self, client: P) -> bool {
+        self.clients
+            .iter()
+            .any(|e| e.peer == client && e.available && !e.skipped)
     }
 
     /// Every configured client, in cycling order.
     pub fn clients(&self) -> impl Iterator<Item = P> + '_ {
-        self.clients.iter().map(|&(p, _)| p)
+        self.clients.iter().map(|e| e.peer)
     }
 
-    /// Available clients, in cycling order.
+    /// Available clients (ready to take focus), in cycling order.
     pub fn available(&self) -> impl Iterator<Item = P> + '_ {
-        self.clients.iter().filter(|&&(_, up)| up).map(|&(p, _)| p)
+        self.clients.iter().filter(|e| e.available).map(|e| e.peer)
+    }
+
+    /// Available, unskipped clients visited by [`FocusRing::advance`], in
+    /// cycling order.
+    pub fn in_cycle(&self) -> impl Iterator<Item = P> + '_ {
+        self.clients
+            .iter()
+            .filter(|e| e.available && !e.skipped)
+            .map(|e| e.peer)
     }
 
     /// Marks a configured client available or not. Returns the new focus if
     /// this moved it (only when the focused client becomes unavailable).
     /// Unknown clients are ignored.
     pub fn set_available(&mut self, client: P, available: bool) -> Option<Target<P>> {
-        let entry = self.clients.iter_mut().find(|(p, _)| *p == client)?;
-        entry.1 = available;
+        let entry = self.clients.iter_mut().find(|e| e.peer == client)?;
+        entry.available = available;
         if !available && self.focused == Target::Client(client) {
             self.focused = Target::Host;
             return Some(Target::Host);
@@ -76,17 +113,35 @@ impl<P: Copy + Eq> FocusRing<P> {
         None
     }
 
+    /// Marks a configured client skipped or not in [`FocusRing::advance`].
+    /// Explicit [`FocusRing::focus`] still reaches a skipped client, and
+    /// marking the focused client skipped leaves focus where it is.
+    /// Unknown clients are ignored.
+    pub fn set_skipped(&mut self, client: P, skipped: bool) {
+        if let Some(entry) = self.clients.iter_mut().find(|e| e.peer == client) {
+            entry.skipped = skipped;
+        }
+    }
+
     /// Replaces the configured clients (e.g. after a config reload), in
-    /// their new cycling order. Clients kept keep their availability; new
-    /// ones start unavailable. Returns the new focus if this moved it
-    /// (only when the focused client was removed: focus returns to the
-    /// host).
+    /// their new cycling order. Clients kept keep their availability and
+    /// skip state; new ones start unavailable and unskipped. Returns the
+    /// new focus if this moved it (only when the focused client was
+    /// removed: focus returns to the host).
     pub fn set_clients(&mut self, clients: impl IntoIterator<Item = P>) -> Option<Target<P>> {
-        let mut list: Vec<(P, bool)> = Vec::new();
-        for p in clients {
-            if !list.iter().any(|&(q, _)| q == p) {
-                let up = self.is_available(p);
-                list.push((p, up));
+        let mut list: Vec<Entry<P>> = Vec::new();
+        for peer in clients {
+            if !list.iter().any(|e| e.peer == peer) {
+                let (available, skipped) = self
+                    .clients
+                    .iter()
+                    .find(|e| e.peer == peer)
+                    .map_or((false, false), |e| (e.available, e.skipped));
+                list.push(Entry {
+                    peer,
+                    available,
+                    skipped,
+                });
             }
         }
         self.clients = list;
@@ -96,9 +151,9 @@ impl<P: Copy + Eq> FocusRing<P> {
         }
     }
 
-    /// Advances focus to the next target in the cycle, wrapping back to the
-    /// host. Returns the new focus if it changed (with no clients available,
-    /// it stays on the host).
+    /// Advances focus to the next unskipped available target in the cycle,
+    /// wrapping back to the host. Returns the new focus if it changed
+    /// (with no unskipped clients available, it stays on the host).
     pub fn advance(&mut self) -> Option<Target<P>> {
         let start = match self.focused {
             Target::Host => 0,
@@ -106,14 +161,14 @@ impl<P: Copy + Eq> FocusRing<P> {
                 // Focus is always on an available client, so it's present.
                 self.clients
                     .iter()
-                    .position(|&(p, _)| p == c)
+                    .position(|e| e.peer == c)
                     .map_or(self.clients.len(), |i| i + 1)
             }
         };
         let next = self.clients[start.min(self.clients.len())..]
             .iter()
-            .find(|&&(_, up)| up)
-            .map_or(Target::Host, |&(p, _)| Target::Client(p));
+            .find(|e| e.available && !e.skipped)
+            .map_or(Target::Host, |e| Target::Client(e.peer));
         self.set(next)
     }
 
@@ -287,5 +342,47 @@ mod tests {
         r.set_available('a', true);
         assert_eq!(r.available().collect::<Vec<_>>(), ['a']);
         assert_eq!(cycle(&mut r, 2), [Client('a'), Host]);
+    }
+
+    #[test]
+    fn skipped_clients_are_omitted_from_advance_but_focusable() {
+        let mut r = ring(&['a', 'b', 'c']);
+        r.set_skipped('b', true);
+        assert!(r.is_available('b'));
+        assert!(r.is_skipped('b'));
+        assert!(!r.is_in_cycle('b'));
+        assert_eq!(r.available().collect::<Vec<_>>(), ['a', 'b', 'c']);
+        assert_eq!(r.in_cycle().collect::<Vec<_>>(), ['a', 'c']);
+
+        // Advance skips 'b'.
+        assert_eq!(cycle(&mut r, 3), [Client('a'), Client('c'), Host]);
+
+        // Explicit focus still reaches 'b', and advance leaves it for the
+        // next unskipped client.
+        assert_eq!(r.focus(Client('b')), Ok(Some(Client('b'))));
+        assert_eq!(cycle(&mut r, 3), [Client('c'), Host, Client('a')]);
+
+        // Marking the currently focused client skipped leaves focus on it;
+        // the next advance moves off it and doesn't come back.
+        r.set_skipped('a', true);
+        assert_eq!(r.focused(), Client('a'));
+        assert_eq!(cycle(&mut r, 3), [Client('c'), Host, Client('c')]);
+
+        // Skipping every client: advance from host stays on host, and
+        // advance from an explicitly focused client returns to host.
+        r.set_skipped('c', true);
+        assert_eq!(r.advance(), Some(Host));
+        assert_eq!(r.advance(), None);
+        assert_eq!(r.focus(Client('b')), Ok(Some(Client('b'))));
+        assert_eq!(r.advance(), Some(Host));
+
+        // Unskipping brings it back into the cycle in configured order.
+        r.set_skipped('b', false);
+        assert_eq!(cycle(&mut r, 2), [Client('b'), Host]);
+
+        // set_clients preserves skip state for kept clients.
+        r.set_clients(['c', 'b']);
+        assert!(r.is_skipped('c'));
+        assert!(!r.is_skipped('b'));
     }
 }

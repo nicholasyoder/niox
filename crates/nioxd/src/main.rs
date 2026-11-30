@@ -258,6 +258,7 @@ fn log_config(path: &std::path::Path, config: &Config) {
             name = %peer.name,
             address = %peer.address,
             role = peer.role.as_str(),
+            skip = peer.skip,
             public_key = %peer.public_key,
             "peer"
         );

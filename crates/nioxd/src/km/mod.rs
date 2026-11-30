@@ -136,13 +136,17 @@ pub fn status(config: &Config, live: Option<&Live<'_>>) -> Status {
             .enumerate()
             .map(|(index, p)| {
                 let id = live.and_then(|l| Some((l.handle, *l.ids.get(index)?)));
+                let ready = p.role == Role::Client
+                    && host.zip(id).is_some_and(|(h, (_, id))| h.is_ready(id));
+                let skip = p.role == Role::Client && p.skip;
                 PeerStatus {
                     name: p.name.clone(),
                     address: p.address.to_string(),
                     role: ipc_role(p.role),
                     connected: id.is_some_and(|(handle, id)| handle.is_up(id)),
-                    in_focus_cycle: p.role == Role::Client
-                        && host.zip(id).is_some_and(|(h, (_, id))| h.is_ready(id)),
+                    in_focus_cycle: ready && !skip,
+                    ready,
+                    skip,
                     focused: live
                         .zip(id)
                         .is_some_and(|(l, (_, id))| l.hosts.is_focused(id)),
@@ -419,7 +423,13 @@ impl Running {
     /// there are none.
     fn set_clients(&mut self, fatal: &Stop, publisher: &Publisher) -> anyhow::Result<()> {
         let handle = self.endpoint.handle();
-        let clients: Vec<PeerId> = peers_with_role(&self.ids, &self.config, Role::Client).collect();
+        let clients: Vec<(PeerId, bool)> = self
+            .ids
+            .iter()
+            .zip(&self.config.peers)
+            .filter(|(_, p)| p.role == Role::Client)
+            .map(|(&id, p)| (id, p.skip))
+            .collect();
         if clients.is_empty() {
             if let Some(host) = self.host.take() {
                 host.set_clients(&handle, Vec::new());
@@ -447,7 +457,11 @@ impl Running {
             let _router = lock(&self.router);
             let clients = clients
                 .into_iter()
-                .map(|id| (id, handle.is_up(id)))
+                .map(|(peer, skip)| host::ClientTarget {
+                    peer,
+                    up: handle.is_up(peer),
+                    skip,
+                })
                 .collect();
             host.set_clients(&handle, clients);
         }
@@ -574,7 +588,10 @@ fn handler(
             Event::Data { .. } if role == Role::Client || focus_moved => None,
             Event::Data { .. } => return,
         };
-        let ready = router.host.as_ref().is_some_and(|s| lock(s).is_ready(peer));
+        let (ready, in_cycle) = router.host.as_ref().map_or((false, false), |s| {
+            let s = lock(s);
+            (s.is_ready(peer), s.in_focus_cycle(peer))
+        });
         let focused = router.hosts.is_focused(peer);
         // Under the router lock, so a reload can't reorder the published
         // peers between reading `index` and using it.
@@ -583,7 +600,8 @@ fn handler(
                 if let Some(connected) = connected {
                     p.connected = connected;
                 }
-                p.in_focus_cycle = ready;
+                p.ready = ready;
+                p.in_focus_cycle = in_cycle;
                 p.focused = focused;
             }
         });
@@ -681,6 +699,7 @@ mod tests {
                 address: PeerAddress::parse(address, 0).unwrap(),
                 public_key: self.key.public_key(),
                 role: Role::Host,
+                skip: false,
             }
         }
 

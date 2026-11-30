@@ -27,8 +27,13 @@ pub struct Peer {
     pub role: Role,
     /// An encrypted session with the peer is up.
     pub connected: bool,
-    /// For a client: connected and ready to take focus.
+    /// For a client: connected and ready to take focus (including when
+    /// skipped in the hotkey's cycle).
+    pub ready: bool,
+    /// For a client: connected, ready, and in the hotkey's focus cycle.
     pub in_focus_cycle: bool,
+    /// For a client: kept out of the hotkey's focus cycle.
+    pub skip: bool,
     /// For a host: its focus is on this machine.
     pub focused: bool,
 }
@@ -46,6 +51,11 @@ pub enum Change {
     },
     Connected(String),
     Disconnected(String),
+    /// A client's focus-cycle skip flag changed.
+    Skipped {
+        name: String,
+        skipped: bool,
+    },
     /// This niox-session got (`true`) or lost the audio channel.
     Audio(bool),
     /// The audio settings changed (a reload).
@@ -93,7 +103,9 @@ impl Peer {
             name: status.name.clone(),
             role: status.role,
             connected: status.connected,
+            ready: status.is_ready(),
             in_focus_cycle: status.in_focus_cycle,
+            skip: status.skip,
             focused: status.focused,
         }
     }
@@ -101,14 +113,17 @@ impl Peer {
 
 #[cfg(test)]
 impl Peer {
-    /// A peer as nioxd would report it: a connected client is in the
-    /// focus cycle, and no host has focus here.
+    /// A peer as nioxd would report it: a connected client is ready and in
+    /// the focus cycle, and no host has focus here.
     pub fn new(name: &str, role: Role, connected: bool) -> Self {
+        let ready = connected && role == Role::Client;
         Self {
             name: name.into(),
             role,
             connected,
-            in_focus_cycle: connected && role == Role::Client,
+            ready,
+            in_focus_cycle: ready,
+            skip: false,
             focused: false,
         }
     }
@@ -145,6 +160,12 @@ fn diff(old: &View, new: &View) -> Vec<Change> {
             (true, false) => changes.push(Change::Disconnected(peer.name.clone())),
             _ => {}
         }
+        if was.skip != peer.skip {
+            changes.push(Change::Skipped {
+                name: peer.name.clone(),
+                skipped: peer.skip,
+            });
+        }
     }
     changes
 }
@@ -170,6 +191,14 @@ impl fmt::Display for Change {
             Change::Role { name, role } => write!(f, "peer {name} is now a {}", role.as_str()),
             Change::Connected(name) => write!(f, "peer {name} connected"),
             Change::Disconnected(name) => write!(f, "peer {name} disconnected"),
+            Change::Skipped {
+                name,
+                skipped: true,
+            } => write!(f, "peer {name} skipped in focus cycle"),
+            Change::Skipped {
+                name,
+                skipped: false,
+            } => write!(f, "peer {name} included in focus cycle"),
             Change::Audio(true) => write!(f, "audio channel granted"),
             Change::Audio(false) => write!(f, "audio channel revoked (another user is active)"),
             Change::AudioSettings(a) if a.enabled => write!(
@@ -189,12 +218,15 @@ mod tests {
     use niox_ipc::protocol::PROTOCOL_VERSION;
 
     fn peer(name: &str, role: Role, connected: bool) -> PeerStatus {
+        let ready = connected && role == Role::Client;
         PeerStatus {
             name: name.into(),
             address: format!("{name}.lan"),
             role,
             connected,
-            in_focus_cycle: connected && role == Role::Client,
+            in_focus_cycle: ready,
+            ready,
+            skip: false,
             focused: false,
         }
     }
@@ -255,10 +287,30 @@ mod tests {
         // A change the session doesn't track (e.g. joining the focus
         // cycle) reports nothing.
         let mut not_ready = peer("a", Role::Client, true);
+        not_ready.ready = false;
         not_ready.in_focus_cycle = false;
         assert!(view.apply(&Event::Peer(not_ready)).is_empty());
+        let mut skipped = peer("a", Role::Client, true);
+        skipped.skip = true;
+        skipped.in_focus_cycle = false;
+        assert_eq!(
+            view.apply(&Event::Peer(skipped)),
+            vec![Change::Skipped {
+                name: "a".into(),
+                skipped: true,
+            }]
+        );
         let down = Event::Peer(peer("a", Role::Client, false));
-        assert_eq!(view.apply(&down), vec![Change::Disconnected("a".into())]);
+        assert_eq!(
+            view.apply(&down),
+            vec![
+                Change::Disconnected("a".into()),
+                Change::Skipped {
+                    name: "a".into(),
+                    skipped: false,
+                },
+            ]
+        );
         // An event for a peer the view doesn't know is ignored.
         assert!(
             view.apply(&Event::Peer(peer("zz", Role::Host, true)))

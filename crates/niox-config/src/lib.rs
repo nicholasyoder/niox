@@ -154,6 +154,10 @@ pub struct Peer {
     pub address: PeerAddress,
     pub public_key: PublicKey,
     pub role: Role,
+    /// For a client: keep it out of the hotkey's focus cycle while it
+    /// stays connected (audio and explicit focus still reach it).
+    /// Ignored for a host.
+    pub skip: bool,
 }
 
 /// A peer's role relative to this machine.
@@ -415,6 +419,7 @@ fn validate(raw: raw::Config) -> Result<Config, ConfigError> {
             address,
             public_key,
             role,
+            skip: raw.skip.unwrap_or(false),
         });
     }
 

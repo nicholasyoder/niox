@@ -108,6 +108,7 @@ fn view(e: Editable) -> ConfigView {
                 address: p.address,
                 public_key: p.public_key.to_string(),
                 role: crate::km::ipc_role(p.role),
+                skip: p.skip,
             })
             .collect(),
     }
@@ -121,6 +122,7 @@ fn config_edit_of(edit: &ipc::Edit) -> config_edit::Edit {
             address: peer.address.clone(),
             public_key: peer.public_key.clone(),
             role: config_role(peer.role),
+            skip: peer.skip,
         }),
         ipc::Edit::SetPeer { name, changes } => E::SetPeer {
             name: name.clone(),
@@ -129,6 +131,7 @@ fn config_edit_of(edit: &ipc::Edit) -> config_edit::Edit {
                 address: changes.address.clone(),
                 public_key: changes.public_key.clone(),
                 role: changes.role.map(config_role),
+                skip: changes.skip,
             },
         },
         ipc::Edit::RemovePeer { name } => E::RemovePeer { name: name.clone() },
@@ -286,6 +289,7 @@ mod tests {
                             address: "192.168.1.20".into(),
                             public_key: key.clone(),
                             role: ipc::Role::Client,
+                            skip: false,
                         },
                     },
                 ],
@@ -320,6 +324,7 @@ mod tests {
                 address: "192.168.1.20".into(),
                 public_key: key,
                 role: ipc::Role::Client,
+                skip: false,
             }]
         );
     }
@@ -348,6 +353,7 @@ mod tests {
                     address: "192.168.1.20".into(),
                     public_key: "not a key".into(),
                     role: ipc::Role::Client,
+                    skip: false,
                 },
             }],
         ));

@@ -36,7 +36,7 @@
 //! ```json
 //! {"type":"status","version":"0.1.0","protocol":1,"public_key":"…","port":4777,
 //!  "focus":"host","peers":[{"name":"desk","address":"192.168.1.20","role":"client",
-//!  "connected":true,"in_focus_cycle":true,"focused":false}],
+//!  "connected":true,"in_focus_cycle":true,"ready":true,"skip":false,"focused":false}],
 //!  "audio":{"enabled":true,"mode":"always-mix","latency_ms":200}}
 //! {"type":"ok"}
 //! {"type":"reloaded","changes":["hotkey changed","peer \"desk\" added"]}
@@ -48,7 +48,7 @@
 //! {"type":"error","message":"no client named \"desk\""}
 //! {"type":"error","message":"audio.latency_ms: 5 is out of range (10..=2000)","field":"audio.latency_ms"}
 //! {"type":"event","event":"focus","focus":{"client":"desk"}}
-//! {"type":"event","event":"peer","name":"desk",…,"connected":false,"in_focus_cycle":false,"focused":false}
+//! {"type":"event","event":"peer","name":"desk",…,"connected":false,"in_focus_cycle":false,"ready":false,"skip":false,"focused":false}
 //! {"type":"event","event":"audio","granted":true}
 //! ```
 //!
@@ -182,6 +182,10 @@ pub struct PeerConfig {
     /// Base64, as `nioxctl pubkey` prints it on that machine.
     pub public_key: String,
     pub role: Role,
+    /// For a client: keep it out of the hotkey's focus cycle while it
+    /// stays connected (ignored for a host).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip: bool,
 }
 
 /// Which fields of a peer to change; absent ones are left as they are.
@@ -195,6 +199,8 @@ pub struct PeerChanges {
     pub public_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<bool>,
 }
 
 /// The config file's editable part: everything but the private key, with
@@ -404,14 +410,33 @@ pub struct PeerStatus {
     pub role: Role,
     /// An encrypted session with the peer is up.
     pub connected: bool,
-    /// For a client: it is connected and ready to take focus. Always
-    /// false for a host.
+    /// For a client: it is connected, ready to take focus, and not
+    /// skipped in the hotkey's focus cycle. Always false for a host.
     pub in_focus_cycle: bool,
+    /// For a client: it is connected and ready to take focus, even if
+    /// `skip` keeps it out of the hotkey's cycle. Always false for a
+    /// host. An older nioxd without it omits it; [`PeerStatus::is_ready`]
+    /// falls back to `in_focus_cycle`.
+    #[serde(default)]
+    pub ready: bool,
+    /// For a client: kept out of the hotkey's focus cycle while staying
+    /// connected. Always false for a host. An older nioxd without it
+    /// reads as false.
+    #[serde(default)]
+    pub skip: bool,
     /// For a host: its focus is on this machine, so this machine is
     /// playing its input. Always false for a client. An older nioxd
     /// without it reads as false.
     #[serde(default)]
     pub focused: bool,
+}
+
+impl PeerStatus {
+    /// Whether this client is ready to take focus, falling back to
+    /// `in_focus_cycle` for an older nioxd that didn't send `ready`.
+    pub fn is_ready(&self) -> bool {
+        self.ready || self.in_focus_cycle
+    }
 }
 
 /// A peer's role relative to this machine.
@@ -513,19 +538,33 @@ mod tests {
                     address: "10.0.0.2".into(),
                     public_key: "k".into(),
                     role: Role::Host,
+                    skip: false,
                 },
             }],
             r#"{"op":"add_peer","peer":{"name":"desk","address":"10.0.0.2","public_key":"k","role":"host"}}"#,
+        );
+        edit(
+            vec![Edit::AddPeer {
+                peer: PeerConfig {
+                    name: "desk".into(),
+                    address: "10.0.0.2".into(),
+                    public_key: "k".into(),
+                    role: Role::Client,
+                    skip: true,
+                },
+            }],
+            r#"{"op":"add_peer","peer":{"name":"desk","address":"10.0.0.2","public_key":"k","role":"client","skip":true}}"#,
         );
         edit(
             vec![Edit::SetPeer {
                 name: "desk".into(),
                 changes: PeerChanges {
                     address: Some("desk.lan".into()),
+                    skip: Some(true),
                     ..PeerChanges::default()
                 },
             }],
-            r#"{"op":"set_peer","name":"desk","changes":{"address":"desk.lan"}}"#,
+            r#"{"op":"set_peer","name":"desk","changes":{"address":"desk.lan","skip":true}}"#,
         );
         edit(
             vec![Edit::RemovePeer {
@@ -553,6 +592,8 @@ mod tests {
             role: Role::Client,
             connected: true,
             in_focus_cycle: false,
+            ready: false,
+            skip: false,
             focused: false,
         };
         roundtrip(&Message::Ok, r#"{"type":"ok"}"#);
@@ -598,6 +639,7 @@ mod tests {
                     address: "desk.lan".into(),
                     public_key: "k".into(),
                     role: Role::Client,
+                    skip: false,
                 }],
             }),
             r#"{"type":"config","revision":"r","port":4777,"hotkey":[125,41],"audio":{"enabled":true,"mode":"always-mix","latency_ms":200},"peers":[{"name":"desk","address":"desk.lan","public_key":"k","role":"client"}]}"#,
@@ -614,7 +656,7 @@ mod tests {
         );
         roundtrip(
             &Message::Event(Event::Peer(peer.clone())),
-            r#"{"type":"event","event":"peer","name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"focused":false}"#,
+            r#"{"type":"event","event":"peer","name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"ready":false,"skip":false,"focused":false}"#,
         );
         let status = Status {
             version: "0.1.0".into(),
@@ -631,7 +673,7 @@ mod tests {
         };
         roundtrip(
             &Message::Status(status),
-            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"focused":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
+            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"ready":false,"skip":false,"focused":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
         );
     }
 
@@ -645,12 +687,22 @@ mod tests {
     }
 
     #[test]
-    fn peer_without_focused_reads_as_unfocused() {
-        let peer: PeerStatus = serde_json::from_str(
+    fn peer_without_newer_fields_reads_as_defaults() {
+        let host: PeerStatus = serde_json::from_str(
             r#"{"name":"office","address":"o","role":"host","connected":true,"in_focus_cycle":false}"#,
         )
         .unwrap();
-        assert!(!peer.focused);
+        assert!(!host.focused);
+        assert!(!host.skip);
+        assert!(!host.is_ready());
+
+        // An older nioxd only sent `in_focus_cycle: true` for a ready client.
+        let client: PeerStatus = serde_json::from_str(
+            r#"{"name":"desk","address":"d","role":"client","connected":true,"in_focus_cycle":true}"#,
+        )
+        .unwrap();
+        assert!(client.is_ready());
+        assert!(!client.skip);
     }
 
     #[test]

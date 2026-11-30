@@ -44,7 +44,7 @@ impl Handler for FakeKm {
         if let Target::Client(name) = target {
             let status = self.publisher.status();
             match status.peer(name) {
-                Some(p) if p.role == Role::Client && p.in_focus_cycle => {}
+                Some(p) if p.role == Role::Client && p.is_ready() => {}
                 Some(_) => return Err(format!("{name:?} isn't connected")),
                 None => return Err(format!("no client named {name:?}")),
             }
@@ -195,6 +195,8 @@ fn peer(name: &str, role: Role, connected: bool) -> PeerStatus {
         role,
         connected,
         in_focus_cycle: connected && role == Role::Client,
+        ready: connected && role == Role::Client,
+        skip: false,
         focused: false,
     }
 }
@@ -298,6 +300,7 @@ fn subscribers_get_a_snapshot_then_each_change() {
     f.km.publisher.update(|_| {});
     f.km.publisher.update(|s| {
         s.peers[1].connected = true;
+        s.peers[1].ready = true;
         s.peers[1].in_focus_cycle = true;
     });
     f.client().focus(Target::Client("laptop".into())).unwrap();

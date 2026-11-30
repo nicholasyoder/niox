@@ -31,6 +31,7 @@ fn new_peer(name: &str, address: &str, key: &str, role: Role) -> Edit {
         address: address.into(),
         public_key: key.into(),
         role,
+        skip: false,
     })
 }
 
@@ -60,7 +61,7 @@ fn adding_and_removing_a_peer_round_trips_the_default_config() {
     assert!(added.starts_with(original.trim_end()), "{added}");
     assert!(
         added.ends_with(&format!(
-            "# role = \"client\"\n\n[[peer]]\nname = \"desk\"\naddress = \"192.168.1.20\"\npublic_key = \"{key}\"\nrole = \"client\"\n"
+            "# skip = false               # keep out of the hotkey's focus cycle\n\n[[peer]]\nname = \"desk\"\naddress = \"192.168.1.20\"\npublic_key = \"{key}\"\nrole = \"client\"\n"
         )),
         "{added}"
     );
@@ -305,4 +306,70 @@ fn revisions_follow_every_change() {
 fn setting_fields_are_named_as_in_errors() {
     assert_eq!(Setting::AudioMode(None).field(), "audio.mode");
     assert_eq!(Setting::Port(None).field(), "transport.port");
+}
+
+#[test]
+fn toggling_peer_skip_writes_and_cleans_up_while_keeping_comments() {
+    let original = default_text();
+    let key = pubkey();
+    let (added, config) = apply(
+        &original,
+        &[Edit::AddPeer(NewPeer {
+            name: "desk".into(),
+            address: "10.0.0.2".into(),
+            public_key: key.clone(),
+            role: Role::Client,
+            skip: true,
+        })],
+    )
+    .unwrap();
+    assert!(config.peers[0].skip);
+    assert!(added.contains("skip = true\n"), "{added}");
+    assert!(editable(&added).unwrap().peers[0].skip);
+
+    // Clearing skip removes the line when it has no comment.
+    let (unskipped, config) = apply(
+        &added,
+        &[Edit::SetPeer {
+            name: "desk".into(),
+            changes: PeerChanges {
+                skip: Some(false),
+                ..PeerChanges::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert!(!config.peers[0].skip);
+    assert!(!unskipped.contains("\nskip ="), "{unskipped}");
+
+    // Setting skip back on writes `skip = true`, and a comment on it
+    // survives clearing it again.
+    let (reskipped, _) = apply(
+        &unskipped,
+        &[Edit::SetPeer {
+            name: "desk".into(),
+            changes: PeerChanges {
+                skip: Some(true),
+                ..PeerChanges::default()
+            },
+        }],
+    )
+    .unwrap();
+    let commented = reskipped.replace("skip = true", "skip = true # TV in the living room");
+    let (cleared, config) = apply(
+        &commented,
+        &[Edit::SetPeer {
+            name: "desk".into(),
+            changes: PeerChanges {
+                skip: Some(false),
+                ..PeerChanges::default()
+            },
+        }],
+    )
+    .unwrap();
+    assert!(!config.peers[0].skip);
+    assert!(
+        cleared.contains("skip = false # TV in the living room\n"),
+        "{cleared}"
+    );
 }

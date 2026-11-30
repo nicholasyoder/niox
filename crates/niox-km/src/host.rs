@@ -298,10 +298,27 @@ impl<P: Copy + Eq> HostKm<P> {
         }
     }
 
-    /// Clients in the focus cycle (connected, with their devices), in
-    /// order.
+    /// Clients ready to take focus (connected, with their devices), in
+    /// order, including any skipped in the hotkey's cycle.
     pub fn ready_clients(&self) -> impl Iterator<Item = P> + '_ {
         self.ring.available()
+    }
+
+    /// Marks a configured client skipped (or not) in the hotkey's focus
+    /// cycle. Explicit [`HostKm::set_focus`] still reaches it.
+    pub fn set_skipped(&mut self, peer: P, skipped: bool) {
+        self.ring.set_skipped(peer, skipped);
+    }
+
+    /// Whether `peer` is marked skipped in the hotkey's focus cycle.
+    pub fn is_skipped(&self, peer: P) -> bool {
+        self.ring.is_skipped(peer)
+    }
+
+    /// Whether `peer` is ready to take focus and not skipped in the
+    /// hotkey's cycle.
+    pub fn in_focus_cycle(&self, peer: P) -> bool {
+        self.ring.is_in_cycle(peer)
     }
 
     /// Processes one frame captured from a device in `class`: the events
@@ -1808,5 +1825,37 @@ mod tests {
             r.km.on_message('a', &Message::FocusAck { generation: 1 })
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn skipped_client_is_omitted_by_hotkey_but_reaches_explicit_focus() {
+        let mut r = Rig::new(&['a', 'b']);
+        r.connect('a');
+        r.connect('b');
+        r.km.set_skipped('a', true);
+        assert!(r.km.is_skipped('a'));
+        assert!(!r.km.in_focus_cycle('a'));
+        assert!(r.km.in_focus_cycle('b'));
+        assert_eq!(r.km.ready_clients().collect::<Vec<_>>(), ['a', 'b']);
+
+        // Hotkey skips 'a' and goes straight to 'b', then back to host.
+        r.hotkey();
+        assert_eq!(r.km.focus(), Client('b'));
+        r.hotkey();
+        assert_eq!(r.km.focus(), Host);
+
+        // Explicit focus still reaches 'a' and notifies it.
+        let mut out = vec![];
+        r.km.set_focus(Client('a'), r.now, &mut out).unwrap();
+        assert_eq!(r.km.focus(), Client('a'));
+        assert_eq!(focus_messages(&out), [('a', true)]);
+
+        // Hotkey from 'a' moves to 'b' and skips 'a' on the next lap.
+        r.hotkey();
+        assert_eq!(r.km.focus(), Client('b'));
+        r.hotkey();
+        assert_eq!(r.km.focus(), Host);
+        r.hotkey();
+        assert_eq!(r.km.focus(), Client('b'));
     }
 }

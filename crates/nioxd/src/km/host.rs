@@ -180,6 +180,22 @@ impl State {
     pub fn is_ready(&self, peer: PeerId) -> bool {
         self.km.ready_clients().any(|p| p == peer)
     }
+
+    pub fn in_focus_cycle(&self, peer: PeerId) -> bool {
+        self.km.in_focus_cycle(peer)
+    }
+
+    pub fn is_skipped(&self, peer: PeerId) -> bool {
+        self.km.is_skipped(peer)
+    }
+}
+
+/// One configured client, as [`Host::set_clients`] takes it.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientTarget {
+    pub peer: PeerId,
+    pub up: bool,
+    pub skip: bool,
 }
 
 fn ipc_target(handle: &Handle, target: Target<PeerId>) -> ipc::Target {
@@ -196,12 +212,15 @@ pub fn on_event(state: &Mutex<State>, handle: &Handle, event: Event<'_>) {
         Event::Up(peer) => s.step(handle, |km, out| km.peer_up(peer, Instant::now(), out)),
         Event::Down(peer) => {
             let was_ready = s.is_ready(peer);
+            let was_skipped = s.is_skipped(peer);
             s.step(handle, |km, out| km.peer_down(peer, Instant::now(), out));
             if was_ready {
-                info!(
-                    client = %handle.peer_name(peer),
+                let message = if was_skipped {
+                    "skipped client disconnected"
+                } else {
                     "client left the focus cycle"
-                );
+                };
+                info!(client = %handle.peer_name(peer), "{message}");
             }
         }
         Event::Data { peer, body, .. } => {
@@ -217,10 +236,12 @@ pub fn on_event(state: &Mutex<State>, handle: &Handle, event: Event<'_>) {
                 debug!(peer = %handle.peer_name(peer), ?message, "{e}");
             }
             if !was_ready && s.is_ready(peer) {
-                info!(
-                    client = %handle.peer_name(peer),
+                let message = if s.is_skipped(peer) {
+                    "client ready (skipped in focus cycle)"
+                } else {
                     "client joined the focus cycle"
-                );
+                };
+                info!(client = %handle.peer_name(peer), "{message}");
             }
         }
     }
@@ -300,10 +321,14 @@ impl Host {
     }
 
     /// Replaces the clients, in focus-cycling order, with whether each
-    /// one's session is up (see [`HostKm::set_clients`]).
-    pub fn set_clients(&self, handle: &Handle, clients: Vec<(PeerId, bool)>) {
+    /// one's session is up and whether it's skipped (see
+    /// [`HostKm::set_clients`]).
+    pub fn set_clients(&self, handle: &Handle, clients: Vec<ClientTarget>) {
         lock(&self.state).step(handle, |km, out| {
-            km.set_clients(clients, Instant::now(), out);
+            km.set_clients(clients.iter().map(|c| (c.peer, c.up)), Instant::now(), out);
+            for c in &clients {
+                km.set_skipped(c.peer, c.skip);
+            }
         });
     }
 

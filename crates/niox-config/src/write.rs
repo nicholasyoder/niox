@@ -59,6 +59,7 @@ latency_ms = 200
 # address = "192.168.1.20"   # or "desk.lan", "192.168.1.20:4777"
 # public_key = "<`nioxctl pubkey` on that machine>"
 # role = "client"
+# skip = false               # keep out of the hotkey's focus cycle
 "#,
         identity = identity_table(key),
     )

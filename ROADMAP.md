@@ -77,12 +77,7 @@ secondary target. macOS is deferred (see below).
 - [x] **KM: clients know when they have focus** — the host tells clients when focus moves to or away from them.
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
-- [ ] **KM: skip a client in the focus cycle** — a per-peer `skip` flag
-  that keeps a connected client out of the hotkey's cycle while it
-  stays connected (audio and explicit focus from `nioxctl` or the tray
-  still reach it). Set in the config, toggled live over the control
-  socket (`nioxctl`, the tray menu, and the settings window), and shown
-  in status.
+- [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
 - [ ] **Clipboard sharing** — share clipboard contents between host and
   clients (needs a design pass first — desktop clipboard integration in
   `niox-session`, reliable transport over `nioxd`, and scope/MIME types;

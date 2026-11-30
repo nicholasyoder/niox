@@ -112,6 +112,10 @@ enum PeerCommand {
         /// if it drives this machine's.
         #[arg(long)]
         role: RoleArg,
+        /// Keep this client out of the hotkey's focus cycle while it stays
+        /// connected.
+        #[arg(long)]
+        skip: bool,
     },
     /// Change some of a peer's fields.
     Set {
@@ -126,6 +130,12 @@ enum PeerCommand {
         key: Option<String>,
         #[arg(long)]
         role: Option<RoleArg>,
+        /// Keep this client out of the hotkey's focus cycle.
+        #[arg(long, conflicts_with = "no_skip")]
+        skip: bool,
+        /// Include this client in the hotkey's focus cycle again.
+        #[arg(long, conflicts_with = "skip")]
+        no_skip: bool,
     },
     /// Remove a peer.
     Remove { name: String },
@@ -230,12 +240,14 @@ fn run(args: &Args) -> anyhow::Result<()> {
                     address,
                     key,
                     role,
+                    skip,
                 } => Edit::AddPeer {
                     peer: PeerConfig {
                         name: name.clone(),
                         address: address.clone(),
                         public_key: key.clone(),
                         role: (*role).into(),
+                        skip: *skip,
                     },
                 },
                 PeerCommand::Set {
@@ -244,15 +256,26 @@ fn run(args: &Args) -> anyhow::Result<()> {
                     address,
                     key,
                     role,
+                    skip,
+                    no_skip,
                 } => {
                     let changes = PeerChanges {
                         name: new_name.clone(),
                         address: address.clone(),
                         public_key: key.clone(),
                         role: role.map(Role::from),
+                        skip: if *skip {
+                            Some(true)
+                        } else if *no_skip {
+                            Some(false)
+                        } else {
+                            None
+                        },
                     };
                     if changes == PeerChanges::default() {
-                        bail!("nothing to change; give --name, --address, --key, or --role");
+                        bail!(
+                            "nothing to change; give --name, --address, --key, --role, --skip, or --no-skip"
+                        );
                     }
                     Edit::SetPeer {
                         name: name.clone(),
@@ -354,9 +377,10 @@ fn print_config(out: &mut impl Write, config: &ConfigView) -> io::Result<()> {
         .max()
         .unwrap_or(0);
     for p in &config.peers {
+        let skip = if p.skip { "  skip" } else { "" };
         writeln!(
             out,
-            "  {:width$}  {:6}  {:addr_width$}  {}",
+            "  {:width$}  {:6}  {:addr_width$}  {}{skip}",
             p.name,
             p.role.as_str(),
             p.address,
@@ -436,12 +460,15 @@ fn focus_name(target: &Target) -> &str {
 }
 
 fn peer_state(p: &PeerStatus) -> &'static str {
-    match (p.connected, p.role, p.in_focus_cycle) {
-        (false, _, _) => "disconnected",
-        (true, Role::Client, true) => "connected, in focus cycle",
-        (true, Role::Client, false) => "connected, not ready yet",
-        (true, Role::Host, _) if p.focused => "connected, has focus here",
-        (true, Role::Host, _) => "connected",
+    match (p.connected, p.role, p.is_ready(), p.skip) {
+        (false, Role::Client, _, true) => "disconnected, skipped",
+        (false, _, _, _) => "disconnected",
+        (true, Role::Client, true, false) => "connected, in focus cycle",
+        (true, Role::Client, true, true) => "connected, skipped",
+        (true, Role::Client, false, false) => "connected, not ready yet",
+        (true, Role::Client, false, true) => "connected, not ready yet, skipped",
+        (true, Role::Host, _, _) if p.focused => "connected, has focus here",
+        (true, Role::Host, _, _) => "connected",
     }
 }
 
@@ -472,5 +499,103 @@ fn hint(e: &anyhow::Error, socket: &Path) -> Option<String> {
             Some("is nioxd running? (`systemctl status nioxd`)".into())
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(role: Role, connected: bool, ready: bool, skip: bool, focused: bool) -> PeerStatus {
+        PeerStatus {
+            name: "desk".into(),
+            address: "10.0.0.2".into(),
+            role,
+            connected,
+            in_focus_cycle: role == Role::Client && ready && !skip,
+            ready: role == Role::Client && ready,
+            skip: role == Role::Client && skip,
+            focused: role == Role::Host && focused,
+        }
+    }
+
+    #[test]
+    fn peer_state_reports_skip_and_readiness() {
+        assert_eq!(
+            peer_state(&status(Role::Client, false, false, false, false)),
+            "disconnected"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Client, false, false, true, false)),
+            "disconnected, skipped"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Client, true, true, false, false)),
+            "connected, in focus cycle"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Client, true, true, true, false)),
+            "connected, skipped"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Client, true, false, false, false)),
+            "connected, not ready yet"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Client, true, false, true, false)),
+            "connected, not ready yet, skipped"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Host, true, false, false, true)),
+            "connected, has focus here"
+        );
+        assert_eq!(
+            peer_state(&status(Role::Host, true, false, false, false)),
+            "connected"
+        );
+    }
+
+    #[test]
+    fn peer_skip_flags_parse_and_conflict() {
+        let parsed = Args::try_parse_from(["nioxctl", "peer", "set", "desk", "--skip"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Peer(PeerCommand::Set {
+                skip: true,
+                no_skip: false,
+                ..
+            })
+        ));
+        let parsed = Args::try_parse_from(["nioxctl", "peer", "set", "desk", "--no-skip"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Peer(PeerCommand::Set {
+                skip: false,
+                no_skip: true,
+                ..
+            })
+        ));
+        assert!(
+            Args::try_parse_from(["nioxctl", "peer", "set", "desk", "--skip", "--no-skip"])
+                .is_err()
+        );
+        let parsed = Args::try_parse_from([
+            "nioxctl",
+            "peer",
+            "add",
+            "desk",
+            "--address",
+            "10.0.0.2",
+            "--key",
+            "k",
+            "--role",
+            "client",
+            "--skip",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Peer(PeerCommand::Add { skip: true, .. })
+        ));
     }
 }

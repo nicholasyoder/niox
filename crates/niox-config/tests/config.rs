@@ -272,11 +272,30 @@ fn full_config_parses() {
     assert_eq!(desk.address.to_string(), "192.168.1.20:5000");
     assert_eq!(desk.public_key.to_string(), k1);
     assert_eq!(desk.role, Role::Client);
+    assert!(!desk.skip);
     let laptop = config.peer("laptop").unwrap();
     assert_eq!(laptop.address.to_string(), "laptop.lan:6000");
     assert_eq!(laptop.role, Role::Host);
+    assert!(!laptop.skip);
     assert!(config.peer("nope").is_none());
     assert_eq!(config.audio, Audio::default());
+}
+
+#[test]
+fn peer_skip_defaults_false_and_parses() {
+    let text = config_text(&format!(
+        "{}\nskip = true\n\n{}\nskip = false\n\n",
+        peer("desk", "10.0.0.2", &pubkey(), "client").trim_end(),
+        peer("laptop", "10.0.0.3", &pubkey(), "client").trim_end(),
+    ));
+    let config = parse(&text).unwrap();
+    assert!(config.peer("desk").unwrap().skip);
+    assert!(!config.peer("laptop").unwrap().skip);
+    let bad = config_text(&format!(
+        "{}\nskip = \"yes\"\n",
+        peer("desk", "10.0.0.2", &pubkey(), "client").trim_end()
+    ));
+    assert_syntax(&bad, "skip");
 }
 
 #[test]

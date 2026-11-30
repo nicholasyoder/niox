@@ -167,6 +167,8 @@ mod tests {
                     role: Role::Client,
                     connected: false,
                     in_focus_cycle: false,
+                    ready: false,
+                    skip: false,
                     focused: false,
                 })
                 .collect(),

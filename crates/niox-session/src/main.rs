@@ -280,6 +280,8 @@ mod tests {
                 role: Role::Client,
                 connected: desk_connected,
                 in_focus_cycle: desk_connected,
+                ready: desk_connected,
+                skip: false,
                 focused: false,
             }],
             audio: Default::default(),

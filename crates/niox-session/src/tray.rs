@@ -17,9 +17,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
 use ksni::blocking::{Handle, TrayMethods as _};
-use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem};
+use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{MenuItem, OfflineReason, ToolTip};
-use niox_ipc::{AudioMode, Client, ClientError, Edit, Role, Setting, Target};
+use niox_ipc::{AudioMode, Client, ClientError, Edit, PeerChanges, Role, Setting, Target};
 use tracing::{debug, info, warn};
 
 use crate::audio::Audio;
@@ -50,6 +50,10 @@ pub struct Model {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Focus(Target),
+    Skip {
+        peer: String,
+        skip: bool,
+    },
     Mute {
         peer: String,
         muted: bool,
@@ -137,6 +141,10 @@ pub fn run_actions(socket: &Path, audio: &Audio, tray: &Tray, actions: &Receiver
                     warn!("switching focus: {:#}", anyhow::Error::from(e));
                 }
             }
+            Action::Skip { peer, skip } => match set_peer_skip(socket, &peer, skip) {
+                Ok(()) => info!(peer, skip, "peer skip set"),
+                Err(e) => warn!("setting skip for {peer:?}: {:#}", anyhow::Error::from(e)),
+            },
             Action::Mute { peer, muted } => {
                 audio.set_muted(&peer, muted);
                 tray.set_muted(audio.muted());
@@ -161,6 +169,34 @@ fn set_audio_mode(socket: &Path, mode: AudioMode) -> Result<(), ClientError> {
             return Ok(());
         }
         let edit = Edit::Set(Setting::AudioMode(Some(mode)));
+        match client.edit(&config.revision, vec![edit]) {
+            Err(ClientError::Refused { stale: true, .. }) if attempts > 1 => attempts -= 1,
+            result => return result.map(|_| ()),
+        }
+    }
+}
+
+/// Edits a peer's `skip` flag in nioxd's config, trying again if the file
+/// changed under the first attempt.
+fn set_peer_skip(socket: &Path, peer: &str, skip: bool) -> Result<(), ClientError> {
+    let mut client = Client::connect(socket)?;
+    let mut attempts = 2;
+    loop {
+        let config = client.config()?;
+        if config
+            .peers
+            .iter()
+            .any(|p| p.name == peer && p.skip == skip)
+        {
+            return Ok(());
+        }
+        let edit = Edit::SetPeer {
+            name: peer.to_owned(),
+            changes: PeerChanges {
+                skip: Some(skip),
+                ..PeerChanges::default()
+            },
+        };
         match client.edit(&config.revision, vec![edit]) {
             Err(ClientError::Refused { stale: true, .. }) if attempts > 1 => attempts -= 1,
             result => return result.map(|_| ()),
@@ -327,7 +363,8 @@ fn menu(model: &Model, settings: bool) -> Vec<MenuItem<Item>> {
     items
 }
 
-/// On a host: where focus is, to switch it.
+/// On a host: where focus is, to switch it, and which clients the hotkey
+/// skips.
 fn focus_items(view: &View, items: &mut Vec<MenuItem<Item>>) {
     let Some(focus) = &view.focus else { return };
     let clients: Vec<&Peer> = by_role(view, Role::Client).collect();
@@ -337,15 +374,18 @@ fn focus_items(view: &View, items: &mut Vec<MenuItem<Item>>) {
         ..RadioItem::default()
     }];
     for client in &clients {
-        let state = match (client.connected, client.in_focus_cycle) {
-            (_, true) => "",
-            (true, false) => " (connecting)",
-            (false, _) => " (disconnected)",
+        let state = match (client.connected, client.ready, client.skip) {
+            (_, true, false) => "",
+            (_, true, true) => " (skipped)",
+            (true, false, false) => " (connecting)",
+            (true, false, true) => " (connecting, skipped)",
+            (false, _, false) => " (disconnected)",
+            (false, _, true) => " (disconnected, skipped)",
         };
         let target = Target::Client(client.name.clone());
         options.push(RadioItem {
             label: format!("{}{state}", menu_text(&client.name)),
-            enabled: client.in_focus_cycle || *focus == target,
+            enabled: client.ready || *focus == target,
             ..RadioItem::default()
         });
         targets.push(target);
@@ -364,6 +404,35 @@ fn focus_items(view: &View, items: &mut Vec<MenuItem<Item>>) {
         }
         .into(),
     );
+    if !clients.is_empty() {
+        let submenu = clients
+            .iter()
+            .map(|client| {
+                let peer = client.name.clone();
+                let skip = client.skip;
+                CheckmarkItem {
+                    label: menu_text(&peer),
+                    checked: skip,
+                    activate: Box::new(move |this: &mut Item| {
+                        this.send(Action::Skip {
+                            peer: peer.clone(),
+                            skip: !skip,
+                        });
+                    }),
+                    ..CheckmarkItem::default()
+                }
+                .into()
+            })
+            .collect();
+        items.push(
+            SubMenu {
+                label: "Skip in focus cycle".into(),
+                submenu,
+                ..SubMenu::default()
+            }
+            .into(),
+        );
+    }
 }
 
 /// On a host with audio on: follow-focus and each client's mute.
@@ -502,7 +571,8 @@ mod tests {
     }
 
     /// The menu as text: one line per item, `[x]`/`[ ]` for checkmarks,
-    /// `(o)`/`( )` for radio options, `~` for a disabled item.
+    /// `(o)`/`( )` for radio options, `>` for submenus (children indented),
+    /// `~` for a disabled item.
     fn describe(items: &[MenuItem<Item>]) -> Vec<String> {
         let off = |enabled: bool| if enabled { "" } else { "~" };
         let mut lines = Vec::new();
@@ -520,8 +590,13 @@ mod tests {
                         lines.push(format!("{mark} {}{}", off(o.enabled), o.label));
                     }
                 }
+                MenuItem::SubMenu(m) => {
+                    lines.push(format!("> {}{}", off(m.enabled), m.label));
+                    for child in describe(&m.submenu) {
+                        lines.push(format!("  {child}"));
+                    }
+                }
                 MenuItem::Separator => lines.push("--".into()),
-                _ => lines.push("?".into()),
             }
         }
         lines
@@ -540,9 +615,12 @@ mod tests {
     }
 
     #[test]
-    fn a_host_switches_focus_mutes_and_toggles_follow_focus() {
+    fn a_host_switches_focus_skips_mutes_and_toggles_follow_focus() {
         let mut model = host_with(&[("desk", true), ("laptop", false), ("my_pc", true)]);
         if let Some(view) = &mut model.nioxd {
+            view.peers[0].skip = true;
+            view.peers[0].in_focus_cycle = false;
+            view.peers[2].ready = false;
             view.peers[2].in_focus_cycle = false;
         }
         model.muted.insert("desk".into());
@@ -551,9 +629,13 @@ mod tests {
             [
                 "~Keyboard and mouse",
                 "(o) This machine",
-                "( ) desk",
+                "( ) desk (skipped)",
                 "( ) ~laptop (disconnected)",
                 "( ) ~my__pc (connecting)",
+                "> Skip in focus cycle",
+                "  [x] desk",
+                "  [ ] laptop",
+                "  [ ] my__pc",
                 "--",
                 "[ ] Audio follows focus",
                 "[x] Mute desk",
@@ -571,6 +653,7 @@ mod tests {
         let MenuItem::RadioGroup(group) = &items[1] else {
             panic!("no focus group")
         };
+        // Explicit focus still reaches a skipped ready client.
         (group.select)(&mut it, 1);
         assert_eq!(
             rx.try_recv(),
@@ -579,12 +662,38 @@ mod tests {
         (group.select)(&mut it, 0);
         assert_eq!(rx.try_recv(), Ok(Action::Focus(Target::Host)));
 
-        let MenuItem::Checkmark(follow) = &items[3] else {
+        let MenuItem::SubMenu(skip_menu) = &items[2] else {
+            panic!("no skip submenu")
+        };
+        let MenuItem::Checkmark(skip_desk) = &skip_menu.submenu[0] else {
+            panic!("no skip desk item")
+        };
+        (skip_desk.activate)(&mut it);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Action::Skip {
+                peer: "desk".into(),
+                skip: false
+            })
+        );
+        let MenuItem::Checkmark(skip_laptop) = &skip_menu.submenu[1] else {
+            panic!("no skip laptop item")
+        };
+        (skip_laptop.activate)(&mut it);
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Action::Skip {
+                peer: "laptop".into(),
+                skip: true
+            })
+        );
+
+        let MenuItem::Checkmark(follow) = &items[4] else {
             panic!("no follow-focus item")
         };
         (follow.activate)(&mut it);
         assert_eq!(rx.try_recv(), Ok(Action::AudioMode(AudioMode::FollowFocus)));
-        let MenuItem::Checkmark(desk) = &items[4] else {
+        let MenuItem::Checkmark(desk) = &items[5] else {
             panic!("no mute item")
         };
         (desk.activate)(&mut it);
@@ -595,7 +704,7 @@ mod tests {
                 muted: false
             })
         );
-        let MenuItem::Checkmark(laptop) = &items[5] else {
+        let MenuItem::Checkmark(laptop) = &items[6] else {
             panic!("no mute item")
         };
         (laptop.activate)(&mut it);
@@ -617,12 +726,12 @@ mod tests {
         }
         let items = describe(&menu(&model, false));
         assert_eq!(items[1..3], ["( ) This machine", "(o) desk"]);
-        assert_eq!(items[4], "[x] Audio follows focus");
+        assert_eq!(items[6], "[x] Audio follows focus");
         assert_eq!(summary(&model), ["Keyboard and mouse: desk"]);
         assert_eq!(icon(&model), ICON);
 
         let (mut it, rx) = item();
-        let MenuItem::Checkmark(follow) = &menu(&model, false)[3] else {
+        let MenuItem::Checkmark(follow) = &menu(&model, false)[4] else {
             panic!("no follow-focus item")
         };
         (follow.activate)(&mut it);
@@ -646,7 +755,13 @@ mod tests {
         }
         assert_eq!(
             describe(&menu(&model, false)),
-            ["~Keyboard and mouse", "(o) This machine", "( ) desk"]
+            [
+                "~Keyboard and mouse",
+                "(o) This machine",
+                "( ) desk",
+                "> Skip in focus cycle",
+                "  [ ] desk",
+            ]
         );
     }
 

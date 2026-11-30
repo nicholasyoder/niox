@@ -52,6 +52,7 @@ pub(crate) struct Peer {
     pub address: String,
     pub public_key: String,
     pub role: String,
+    pub skip: Option<bool>,
 }
 
 pub(crate) fn parse(text: &str) -> Result<Config, ConfigError> {

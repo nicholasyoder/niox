@@ -53,6 +53,10 @@ impl Kept {
         self.old.role != self.peer(config).role
     }
 
+    pub fn reskipped(&self, config: &Config) -> bool {
+        self.old.skip != self.peer(config).skip
+    }
+
     /// Whether the transport needs telling (a rename or new address).
     pub fn updated(&self, config: &Config) -> bool {
         self.renamed(config) || self.readdressed(config)
@@ -131,8 +135,13 @@ impl Diff {
         let mut added = self.added.iter().peekable();
         for (index, peer) in new.peers.iter().enumerate() {
             if added.next_if(|&&i| i == index).is_some() {
+                let skip = if peer.role == Role::Client && peer.skip {
+                    ", skipped"
+                } else {
+                    ""
+                };
                 lines.push(format!(
-                    "peer {:?} added ({}, {})",
+                    "peer {:?} added ({}, {}{skip})",
                     peer.name,
                     peer.role.as_str(),
                     peer.address
@@ -157,6 +166,13 @@ impl Diff {
                     peer.name,
                     peer.role.as_str()
                 ));
+            }
+            if k.reskipped(new) {
+                lines.push(if peer.skip {
+                    format!("peer {:?} skipped in focus cycle", peer.name)
+                } else {
+                    format!("peer {:?} included in focus cycle", peer.name)
+                });
             }
         }
         for (_, p) in &self.removed {
@@ -193,6 +209,7 @@ mod tests {
             address: PeerAddress::parse(address, 7357).unwrap(),
             public_key: key,
             role,
+            skip: false,
         }
     }
 
@@ -421,5 +438,23 @@ mod tests {
                 "peer \"c\" removed",
             ]
         );
+    }
+
+    #[test]
+    fn toggling_skip_keeps_the_id_without_updating_the_transport() {
+        let a = key();
+        let old = config(vec![peer("a", "10.0.0.1", a, Role::Client)]);
+        let mut skipped = peer("a", "10.0.0.1", a, Role::Client);
+        skipped.skip = true;
+        let new = config(vec![skipped]);
+        let d = diff(&old, &ids(1), id(1), &new);
+        assert_eq!(d.ids, [id(0)]);
+        assert!(d.kept[0].reskipped(&new));
+        assert!(!d.kept[0].updated(&new));
+        assert_eq!(d.describe(&new), ["peer \"a\" skipped in focus cycle"]);
+
+        let back = diff(&new, &ids(1), id(1), &old);
+        assert!(back.kept[0].reskipped(&old));
+        assert_eq!(back.describe(&old), ["peer \"a\" included in focus cycle"]);
     }
 }

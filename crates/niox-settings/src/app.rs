@@ -163,7 +163,7 @@ impl Settings {
                     self.removing = None;
                 }
             }
-            Form::AudioEnabled | Form::AudioMode => {}
+            Form::AudioEnabled | Form::AudioMode | Form::SkipPeer(_) => {}
         }
     }
 
@@ -348,8 +348,9 @@ impl Settings {
         if config.peers.is_empty() {
             ui.weak("No peers yet. Add the machines this one shares with.");
         } else {
+            let has_clients = config.peers.iter().any(|p| p.role == Role::Client);
             egui::Grid::new("peers")
-                .num_columns(5)
+                .num_columns(if has_clients { 6 } else { 5 })
                 .striped(true)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
@@ -357,10 +358,14 @@ impl Settings {
                     ui.strong("Address");
                     ui.strong("Role");
                     ui.strong("State");
+                    if has_clients {
+                        ui.strong("Skip")
+                            .on_hover_text("Keep out of the hotkey's focus cycle");
+                    }
                     ui.label("");
                     ui.end_row();
                     for peer in &config.peers {
-                        ui.label(RichText::new(&peer.name).strong());
+                        let name = ui.label(RichText::new(&peer.name).strong());
                         ui.label(&peer.address);
                         ui.label(match peer.role {
                             Role::Client => "client",
@@ -368,6 +373,32 @@ impl Settings {
                         });
                         let (state, tone) = peer_state(status, peer);
                         badge(ui, &state, tone);
+                        if has_clients {
+                            if peer.role == Role::Client {
+                                let mut skip = peer.skip;
+                                let free = !busy && !form_open;
+                                let toggle = ui
+                                    .add_enabled(free, egui::Checkbox::without_text(&mut skip))
+                                    .labelled_by(name.id)
+                                    .on_hover_text("Keep out of the hotkey's focus cycle");
+                                if toggle.changed() {
+                                    let edit = Edit::SetPeer {
+                                        name: peer.name.clone(),
+                                        changes: PeerChanges {
+                                            skip: Some(skip),
+                                            ..PeerChanges::default()
+                                        },
+                                    };
+                                    self.send(
+                                        Form::SkipPeer(peer.name.clone()),
+                                        &config.revision,
+                                        vec![edit],
+                                    );
+                                }
+                            } else {
+                                ui.label("");
+                            }
+                        }
                         ui.horizontal(|ui| {
                             if self.removing.as_ref() == Some(&peer.name) {
                                 ui.label("Remove?");
@@ -408,14 +439,14 @@ impl Settings {
                         ui.end_row();
                     }
                 });
-            let removal = self
+            let row_refusal = self
                 .refused
                 .as_ref()
                 .and_then(|(form, refusal)| match form {
-                    Form::RemovePeer(_) => Some(refusal.clone()),
+                    Form::RemovePeer(_) | Form::SkipPeer(_) => Some(refusal.clone()),
                     _ => None,
                 });
-            if let Some(refusal) = removal {
+            if let Some(refusal) = row_refusal {
                 error(ui, &refusal_text(&refusal, &[], config));
             }
         }
@@ -434,6 +465,7 @@ impl Settings {
                         address: String::new(),
                         public_key: String::new(),
                         role: Role::Client,
+                        skip: false,
                     },
                     revision: config.revision.clone(),
                 },
@@ -502,6 +534,19 @@ impl Settings {
                                 }
                             });
                             ui.end_row();
+                            if peer.role == Role::Client {
+                                ui.label("Focus cycle");
+                                ui.vertical(|ui| {
+                                    ui.checkbox(
+                                        &mut peer.skip,
+                                        "Skip when cycling with the hotkey",
+                                    );
+                                    if let Some(text) = about("skip") {
+                                        error(ui, &text);
+                                    }
+                                });
+                                ui.end_row();
+                            }
                         });
                     ui.weak(
                         "The address is an IP or hostname, with a port if it isn't the \
@@ -516,7 +561,7 @@ impl Settings {
                     });
                 });
                 if let Some(refusal) = &refusal
-                    && !["name", "address", "public_key", "role"]
+                    && !["name", "address", "public_key", "role", "skip"]
                         .contains(&peer_field(refusal.field.as_deref()).unwrap_or_default())
                 {
                     error(ui, &refusal_text(refusal, &[], config));
@@ -731,6 +776,7 @@ fn peer_edit(form: &PeerForm) -> Option<Edit> {
         address: new.address.trim().to_owned(),
         public_key: new.public_key.trim().to_owned(),
         role: new.role,
+        skip: new.role == Role::Client && new.skip,
     };
     let Some(old) = &form.original else {
         return Some(Edit::AddPeer { peer: trimmed });
@@ -741,6 +787,7 @@ fn peer_edit(form: &PeerForm) -> Option<Edit> {
         address: differs(&trimmed.address, &old.address),
         public_key: differs(&trimmed.public_key, &old.public_key),
         role: (trimmed.role != old.role).then_some(trimmed.role),
+        skip: (trimmed.skip != old.skip).then_some(trimmed.skip),
     };
     (changes != PeerChanges::default()).then(|| Edit::SetPeer {
         name: old.name.clone(),
@@ -828,7 +875,8 @@ fn peer_state(status: &Status, peer: &PeerConfig) -> (String, Tone) {
     let (text, tone) = match (live.role, live.connected) {
         (_, false) => ("disconnected", Tone::Off),
         (Role::Client, true) if focused_here => ("has focus", Tone::Focus),
-        (Role::Client, true) if !live.in_focus_cycle => ("connecting", Tone::Waiting),
+        (Role::Client, true) if !live.is_ready() => ("connecting", Tone::Waiting),
+        (Role::Client, true) if live.skip => ("connected, skipped", Tone::Up),
         (Role::Host, true) if live.focused => ("controlling this machine", Tone::Focus),
         (_, true) => ("connected", Tone::Up),
     };
@@ -1045,6 +1093,8 @@ mod tests {
                 role: Role::Client,
                 connected: false,
                 in_focus_cycle: false,
+                ready: false,
+                skip: false,
                 focused: false,
             }],
             audio: AudioSettings::default(),
@@ -1057,6 +1107,7 @@ mod tests {
             address: "10.0.0.2".into(),
             public_key: "DESKKEY".into(),
             role: Role::Client,
+            skip: false,
         }
     }
 
@@ -1135,13 +1186,67 @@ mod tests {
         let mut t = Test::up();
         let mut status = status();
         status.peers[0].connected = true;
+        status.peers[0].ready = true;
         status.peers[0].in_focus_cycle = true;
         t.send(Update::Status(Ok(status.clone())));
         assert!(t.shows("connected"));
         assert!(!t.shows("disconnected"));
+        status.peers[0].skip = true;
+        status.peers[0].in_focus_cycle = false;
+        t.send(Update::Status(Ok(status.clone())));
+        assert!(t.shows("connected, skipped"));
         status.focus = Some(Target::Client("desk".into()));
         t.send(Update::Status(Ok(status)));
         assert!(t.shows("has focus"));
+    }
+
+    #[test]
+    fn toggles_peer_skip_in_the_table_and_in_the_form() {
+        let mut t = Test::up();
+        t.harness
+            .get_by_role_and_label(A11y::CheckBox, "desk")
+            .click();
+        t.step();
+        assert_eq!(
+            t.edit(),
+            (
+                Form::SkipPeer("desk".into()),
+                "r1".into(),
+                vec![Edit::SetPeer {
+                    name: "desk".into(),
+                    changes: PeerChanges {
+                        skip: Some(true),
+                        ..PeerChanges::default()
+                    },
+                }]
+            )
+        );
+        t.send(edited(Form::SkipPeer("desk".into()), "r1", "r2"));
+        let mut c2 = config("r2");
+        c2.peers[0].skip = true;
+        t.send(Update::Config(Ok(c2)));
+
+        // Editing the peer shows the checkbox and lets it be cleared.
+        t.click("Edit");
+        t.harness
+            .get_by_role_and_label(A11y::CheckBox, "Skip when cycling with the hotkey")
+            .click();
+        t.step();
+        t.click("Save");
+        assert_eq!(
+            t.edit(),
+            (
+                Form::Peer,
+                "r2".into(),
+                vec![Edit::SetPeer {
+                    name: "desk".into(),
+                    changes: PeerChanges {
+                        skip: Some(false),
+                        ..PeerChanges::default()
+                    },
+                }]
+            )
+        );
     }
 
     #[test]
@@ -1163,6 +1268,7 @@ mod tests {
                         address: "laptop.lan".into(),
                         public_key: "LAPTOPKEY".into(),
                         role: Role::Client,
+                        skip: false,
                     }
                 }]
             )

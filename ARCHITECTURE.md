@@ -340,11 +340,14 @@ user session.
     cycle once it has acknowledged every class in the current session; a
     class added later (a touchpad plugged in) doesn't take it out.
   - *Focus.* The hotkey state machine is NKMS's, with two fixes (see
-    `niox_km::Switcher`). Focus cycles host → each ready client in config
-    order → host, tracked by identity so clients joining and leaving
-    never move it to a different machine. If the focused client drops,
-    focus returns to the host. A client is told when focus moves to it
-    or away from it (a numbered focus message, resent like
+    `niox_km::Switcher`). Focus cycles host → each ready, unskipped
+    client in config order → host, tracked by identity so clients
+    joining and leaving never move it to a different machine. A client
+    with `skip = true` stays connected (audio and explicit focus still
+    reach it, and pressing the hotkey leaves it for the next unskipped
+    target) without being visited by the hotkey. If the focused client
+    drops, focus returns to the host. A client is told when focus moves
+    to it or away from it (a numbered focus message, resent like
     capabilities until acknowledged, so a late resend can't undo a
     newer one), and its status shows which hosts have their focus on
     it; a new session starts without focus. A client that predates
@@ -606,7 +609,8 @@ user session.
   rather than on a client, or a host's with its focus here), and
   `niox-offline-symbolic` while nioxd can't be reached (state icons, not
   overlays, since Plasma draws a themed icon without its overlay); the
-  tooltip says where focus is. Its menu switches focus, mutes clients
+  tooltip says where focus is. Its menu switches focus, toggles
+  per-client focus-cycle skip (a `set_peer` edit), mutes clients
   (runtime state in niox-session's mixer, lost when it restarts),
   toggles follow-focus (an `audio.mode` edit), and, once
   `niox-settings` is installed, opens it as a transient unit of the
@@ -728,6 +732,7 @@ once it has a design.
   address = "192.168.1.20"    # IP or hostname, optional :port
   public_key = "<base64 X25519>"
   role = "client"             # the peer's role relative to this machine: "host" or "client"
+  skip = false                # optional: keep a client out of the hotkey's focus cycle
   ```
 
   Later subsystems add their own tables.

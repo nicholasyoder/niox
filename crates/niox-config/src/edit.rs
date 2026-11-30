@@ -34,6 +34,7 @@ pub struct NewPeer {
     pub address: String,
     pub public_key: String,
     pub role: Role,
+    pub skip: bool,
 }
 
 /// The fields of a peer to change; `None` leaves one as it is.
@@ -43,6 +44,7 @@ pub struct PeerChanges {
     pub address: Option<String>,
     pub public_key: Option<String>,
     pub role: Option<Role>,
+    pub skip: Option<bool>,
 }
 
 /// A field outside the peers, and its new value. `None` removes the field
@@ -129,6 +131,7 @@ pub struct EditablePeer {
     pub address: String,
     pub public_key: PublicKey,
     pub role: Role,
+    pub skip: bool,
 }
 
 /// Validates `text` and returns what [`apply`] may edit in it.
@@ -151,6 +154,7 @@ pub fn editable(text: &str) -> Result<Editable, ConfigError> {
                 address: address.trim().to_owned(),
                 public_key: p.public_key,
                 role: p.role,
+                skip: p.skip,
             })
             .collect(),
     })
@@ -198,6 +202,13 @@ fn apply_one(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
             }
             if let Some(v) = changes.role {
                 set_key(table, "role", Some(v.as_str().into()));
+            }
+            if let Some(v) = changes.skip {
+                if v || has_comment(table, "skip") {
+                    set_key(table, "skip", Some(Value::from(v)));
+                } else {
+                    set_key(table, "skip", None);
+                }
             }
             Ok(())
         }
@@ -281,6 +292,22 @@ fn set_key(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
     }
 }
 
+/// Whether `key` in `table` carries a comment on its key or value.
+fn has_comment(table: &dyn TableLike, key: &str) -> bool {
+    let has_hash = |s: Option<&RawString>| {
+        s.and_then(RawString::as_str)
+            .is_some_and(|s| s.contains('#'))
+    };
+    let key_commented = table
+        .key(key)
+        .is_some_and(|k| has_hash(k.leaf_decor().prefix()) || has_hash(k.leaf_decor().suffix()));
+    let val_commented = table
+        .get(key)
+        .and_then(Item::as_value)
+        .is_some_and(|v| has_hash(v.decor().prefix()) || has_hash(v.decor().suffix()));
+    key_commented || val_commented
+}
+
 fn peers_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, ConfigError> {
     match doc.get_mut("peer") {
         None => Err(ConfigError::invalid("peer", "no peers are configured")),
@@ -329,6 +356,9 @@ fn add_peer(doc: &mut DocumentMut, peer: &NewPeer) -> Result<(), ConfigError> {
     table.insert("address", toml_edit::value(peer.address.as_str()));
     table.insert("public_key", toml_edit::value(peer.public_key.as_str()));
     table.insert("role", toml_edit::value(peer.role.as_str()));
+    if peer.skip {
+        table.insert("skip", toml_edit::value(true));
+    }
 
     // The new table goes at the very end of the file, after any comments
     // there (such as the default config's commented-out example), with a
