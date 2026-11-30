@@ -8,10 +8,11 @@ name. Each step should fit in roughly one working session; split any
 that turn out bigger. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design each step implements.
 
-**Current priority: keyboard/mouse follow-ups.** Keyboard/mouse
-reached Linux parity with NKMS and replaced it, and audio, the code
-review's follow-ups, and the tray icon and settings window shipped in
-0.3.0. Further steps come from *Explicitly deferred* below. Fedora is the primary target OS, with `.deb` packages kept as a
+**Current priority: keyboard/mouse follow-ups and clipboard sharing.**
+Keyboard/mouse reached Linux parity with NKMS and replaced it, and
+audio, the code review's follow-ups, and the tray icon and settings
+window shipped in 0.3.0. Further steps come from *Explicitly deferred*
+below. Fedora is the primary target OS, with `.deb` packages kept as a
 secondary target. macOS is deferred (see below).
 
 ## Ground rules
@@ -36,14 +37,9 @@ secondary target. macOS is deferred (see below).
   nioxd owning its config, and a transport that recovers on its own. No
   step should knowingly build something a later step has to tear out.
 
-## Groundwork
-
-Work that predates this roadmap.
+## Steps
 
 - [x] **Go prototype** — config, a Noise KK transport spike, IPC, and single-client KM in Go; kept as the `go-prototype` tag.
-
-## Keyboard/mouse: road to NKMS parity (Linux)
-
 - [x] **Workspace scaffolding + config** — the workspace, its conventions, and `niox-config`.
 - [x] **Transport: handshake + packet layer** — Noise KK via `snow`, datagram formats, and anti-replay.
 - [x] **Transport: peer sessions + liveness** — one UDP socket for every peer, with automatic re-handshakes.
@@ -55,24 +51,12 @@ Work that predates this roadmap.
 - [x] **Live config + clean lifecycle** — reload in place, and no leftovers across restarts.
 - [x] **Packaging (RPM first, `.deb` second)** — `build.sh`, the spec, `debian/`, and the sandboxed unit.
 - [x] ★ **Parity checkpoint: retire NKMS.** niox replaced NKMS on every Linux machine.
-
-## Audio
-
 - [x] **Audio transport spike** — libroc's networkless encoder and decoder inside the transport.
 - [x] **niox-session skeleton** — the user-session binary and its user unit.
 - [x] **Audio channel through nioxd** — a socketpair per control connection, given to the active seat's user.
 - [x] **Audio: one client → host** — the niox sink on the client, played on the host.
 - [x] **Audio: multi-client mixing + focus-follow** — one player per client, muted by focus when asked.
 - [x] **Audio packaging** — the `niox-session` subpackage, kept apart from KM-only installs.
-
-## Review follow-ups
-
-Everything the whole-project code review
-([docs/review/](docs/review/PLAN.md)) found, bugs and larger items
-alike, ordered by severity and by what each one unblocks. All of it
-comes before the tray and settings window. The review finding each item
-came from is named in parentheses.
-
 - [x] **Reload without `[identity]` re-keys a running nioxd** — reload never writes the config, and reloads are serialized. (CP-1.)
 - [x] **Hot-plug stalls all input while the passthrough device is recreated** — the passthrough device is rebuilt outside the state lock. (KM-2.)
 - [x] **nioxd: reload tests** — the reload diff is a pure, unit-tested function, plus a loopback test. (XC-1.)
@@ -88,30 +72,21 @@ came from is named in parentheses.
 - [x] **One user can take every control connection** — 16 control connections per uid, root exempt. (CP-2.)
 - [x] **Sandbox niox-session's user unit** — systemd hardening, exposure 9.4 to 7.4. (XC-2.)
 - [x] **Review cleanups** — the KM timer thread sleeps until needed, one `Status` constructor, deduplicated crypto deps; KM-5 deferred. (KM-6, KM-7, XC-3.)
-
-## Tray + settings window
-
-The desktop control surface replacing NKMS's applet and settings
-window: a tray icon in niox-session and an egui settings window, both
-built on nioxd's control socket (see ARCHITECTURE.md "Control plane").
-There's no network-facing control. A headless machine, or one at the
-login screen, is configured with `nioxctl` (over SSH if need be) or by
-editing the config file.
-
 - [x] **Control API: config edits** — `config` and `edit` on the control socket, applied with `toml_edit` and refused when stale or invalid; `nioxctl config`, `peer`, `set`, `unset`.
 - [x] **Control API: hotkey capture** — `capture_hotkey` reports the next combination pressed on the host; `nioxctl hotkey capture`.
 - [x] **KM: clients know when they have focus** — the host tells clients when focus moves to or away from them.
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
-
-## Keyboard/mouse follow-ups
-
 - [ ] **KM: skip a client in the focus cycle** — a per-peer `skip` flag
   that keeps a connected client out of the hotkey's cycle while it
   stays connected (audio and explicit focus from `nioxctl` or the tray
   still reach it). Set in the config, toggled live over the control
   socket (`nioxctl`, the tray menu, and the settings window), and shown
   in status.
+- [ ] **Clipboard sharing** — share clipboard contents between host and
+  clients (needs a design pass first — desktop clipboard integration in
+  `niox-session`, reliable transport over `nioxd`, and scope/MIME types;
+  split into smaller steps once designed).
 
 ## Explicitly deferred
 
@@ -126,7 +101,6 @@ Tracked as future work, not scheduled into the items above:
   a single user-level process with the Accessibility permission.
 - Video/graphics subsystem (needs its own design pass first — capture
   API, encode, latency budget).
-- Clipboard sharing between host and clients.
 - Windows support (Roc has no Windows support today).
 - Mobile clients.
 - Per-client audio volume beyond mute.
