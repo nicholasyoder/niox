@@ -5,6 +5,28 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
+## 0.3.1 — 2026-11-30
+
+The wire protocol is unchanged (transport version 4), so 0.3.1 works
+with 0.3.0 and 0.2.2 machines.
+
+- **Skip a client in the focus cycle**: a per-peer `skip` option
+  (`skip = true` on `[[peer]]`, default `false`) keeps a connected
+  client out of the hotkey's focus cycle without disconnecting it.
+  Audio keeps streaming, explicit focus from `nioxctl` or the tray
+  still reaches it, and pressing the hotkey while focused on a skipped
+  client moves on to the next unskipped target. Toggling `skip` applies
+  live in place without resetting the peer's session.
+  - **`nioxctl`**: `--skip` on `peer add`, `--skip` / `--no-skip` on
+    `peer set`, and skipped state shown in `config`, `status`, and
+    `watch`.
+  - **Tray icon** (`niox-session`): a "Skip in focus cycle" submenu
+    toggles `skip` live over the control socket, while skipped clients
+    remain selectable in the focus menu (labelled `(skipped)`).
+  - **Settings window** (`niox-settings`): an inline `Skip` checkbox
+    in the peers table, a checkbox in the client peer form, and
+    "connected, skipped" in the peer status badge.
+
 ## 0.3.0 — 2026-11-29
 
 A desktop control surface: a tray icon, a settings window, and config

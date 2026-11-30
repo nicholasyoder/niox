@@ -1,3 +1,10 @@
+niox (0.3.1-1) unstable; urgency=medium
+
+  * Skip a client in the keyboard/mouse focus cycle without disconnecting
+    it (config, nioxctl, tray menu, and niox-settings).
+
+ -- Nicholas Yoder <nicholasyoder@proton.me>  Mon, 30 Nov 2026 13:45:00 -0500
+
 niox (0.3.0-1) unstable; urgency=medium
 
   * Settings window (niox-settings), tray icon, config edits and hotkey

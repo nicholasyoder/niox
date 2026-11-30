@@ -174,6 +174,10 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/niox.svg
 
 %changelog
+* Mon Nov 30 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.1-1
+- Skip a client in the keyboard/mouse focus cycle without disconnecting it
+  (config, nioxctl, tray menu, and niox-settings).
+
 * Sun Nov 29 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.0-1
 - Settings window (niox-settings subpackage), tray icon, config edits and
   hotkey capture over the control socket.
