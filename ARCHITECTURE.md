@@ -29,7 +29,7 @@ screen before anyone has logged in.
 - **Focus** — which client (or the host itself) currently owns the
   keyboard/mouse, cycled via hotkey exactly as in NKMS today.
 - **Subsystem** — one data type niox moves across the network: `km`
-  (keyboard/mouse), `audio`, and later `video`.
+  (keyboard/mouse), `audio`, `clipboard`, and later `video`.
 
 ## Design principles carried forward
 
@@ -46,7 +46,7 @@ screen before anyone has logged in.
 - **KM never depends on a user session.** Keyboard/mouse must work at the
   login screen and on a headless host with nobody logged in, as NKMS's
   system service does today. Anything that needs a user session (audio,
-  later video) is layered on top and optional.
+  clipboard, later video) is layered on top and optional.
 - **No infrastructure beyond the niox binaries themselves.** Encryption,
   control, and UI are all embedded rather than depending on an external
   daemon, tunnel, or virtual network interface — important for headless
@@ -57,30 +57,29 @@ screen before anyone has logged in.
 ```
 ┌─────────────────────────── host machine ────────────────────────────┐
 │                                                                      │
-│  ┌─────────────────────┐   control (UDS,     ┌─────────────────────┐ │
-│  │  nioxd              │   low-frequency)    │  niox-session       │ │
-│  │  (root, system unit)│◄────────────────────│  (user session,     │ │
+│  ┌─────────────────────┐   control + data    ┌─────────────────────┐ │
+│  │  nioxd              │  (UDS, socketpairs) │  niox-session       │ │
+│  │  (root, system unit)│◄───────────────────►│  (user session,     │ │
 │  │                     │  session connects;  │   optional)         │ │
 │  │  - owns config      │  nioxd runs fine    │                     │ │
 │  │  - evdev capture    │  without it         │  - audio capture/   │ │
 │  │  - hotkey/focus     │                     │    mix/mux          │ │
-│  │    detection        │                     │  - reacts to focus  │ │
-│  │  - Noise-encrypted  │                     │    events           │ │
-│  │    UDP send         │                     │  - tray icon        │ │
-│  │    (KM hot path)    │                     │                     │ │
-│  └─────────┬───────────┘                     └─────────┬───────────┘ │
-└────────────┼───────────────────────────────────────────┼─────────────┘
-             │ KM events (Noise/UDP)            audio (Roc packets,
-             │                                   Noise-wrapped)
-             ▼                                           ▼
+│  │    detection        │                     │  - clipboard sync   │ │
+│  │  - Noise-encrypted  │                     │  - reacts to focus  │ │
+│  │    UDP send         │                     │    events           │ │
+│  │    (KM hot path)    │                     │  - tray icon        │ │
+│  └─────────┬───────────┘                     └─────────────────────┘ │
+└────────────┼─────────────────────────────────────────────────────────┘
+             ▲ KM, audio, clipboard (all Noise/UDP via nioxd)
+             ▼
 ┌─────────────────────────── client machine ───────────────────────────┐
-│  ┌─────────────────────┐   control (UDS)     ┌─────────────────────┐ │
-│  │  nioxd              │◄────────────────────│  niox-session       │ │
+│  ┌─────────────────────┐   control + data    ┌─────────────────────┐ │
+│  │  nioxd              │◄───────────────────►│  niox-session       │ │
 │  │  (root, system unit)│                     │  (user session,     │ │
 │  │  - owns config      │                     │   optional)         │ │
 │  │  - Noise-encrypted  │                     │  - audio capture    │ │
-│  │    UDP receive      │                     │  - tray icon        │ │
-│  │  - uinput write     │                     │                     │ │
+│  │    UDP receive      │                     │  - clipboard sync   │ │
+│  │  - uinput write     │                     │  - tray icon        │ │
 │  │    (KM hot path)    │                     │                     │ │
 │  └─────────────────────┘                     └─────────────────────┘ │
 └──────────────────────────────────────────────────────────────────────┘
@@ -123,8 +122,8 @@ user session.
 ### `niox-session` (user session, optional)
 
 - Owns everything that needs the user's desktop/audio session rather than
-  root: audio capture/playback (PipeWire/PulseAudio), and later video
-  capture/encode.
+  root: audio capture/playback (PipeWire/PulseAudio), clipboard sharing
+  (Wayland/portal/X11), and later video capture/encode.
 - Subscribes to nioxd's **focus events** and reacts by adjusting the
   audio mixer (mute non-focused clients in "follow focus" mode, or leave
   everything mixed in "always mix" mode — selected in config).
@@ -134,43 +133,47 @@ user session.
   keeps a view of focus and each peer's name, role, and connection, which
   is the config slice it needs (nioxd's config file is root-only, and
   niox-session never reads it). Subsystems add their settings to the
-  status nioxd publishes: the `[audio]` table is there now, and a reload
-  that changes it reaches niox-session as a status event.
+  status nioxd publishes: `[audio]` and `[clipboard]` live there, and a
+  reload that changes either reaches niox-session as a status event.
 - When nioxd isn't there (stopped, restarting, not yet started), it
   retries with backoff (250ms doubling to 5s), logging an outage once,
   and reports whatever changed while it was away when the new snapshot
   arrives. A user outside the `niox` group can't use the socket, so its
   user unit only starts for members (`ConditionGroup=niox`).
-- **Audio goes through nioxd.** niox-session never holds a Noise session
-  or key: the identity key stays root-only, each peer still has exactly
-  one key, port, and session, and audio inherits KM's liveness and
-  re-handshakes. niox-session asks for an audio channel on its control
-  connection, and nioxd answers by passing it one end of a
-  `SOCK_SEQPACKET` socketpair (`SCM_RIGHTS`); each packet on it is one
-  `Subsystem::Audio` body behind the peer's configured name
-  (`niox_ipc::audio` has the layout), naming the destination going out
-  and the source coming in. The channel lasts exactly as long as that
-  control connection, so a crashed niox-session frees it with nothing
-  left in `/run/niox`. nioxd forwards both ways without ever blocking:
-  outbound packets are sealed and sent as `Subsystem::Audio`, and inbound
-  ones are written to the channel from the transport's driver thread
-  with a non-blocking send, dropped if niox-session has fallen behind
-  (Roc conceals the loss). Outbound packets are read on a thread of
-  nioxd's own and sent from there. The extra local hop costs microseconds at
-  about 300 packets/s, against a latency target of ~200ms.
-- **One niox-session gets the audio channel: the active seat's.** More
+- **Audio and clipboard go through nioxd.** niox-session never holds a
+  Noise session or key: the identity key stays root-only, each peer still
+  has exactly one key, port, and session, and user-session subsystems
+  inherit KM's liveness and re-handshakes. niox-session asks for an audio
+  channel and a clipboard channel on its control connection, and nioxd
+  answers each by passing one end of a `SOCK_SEQPACKET` socketpair
+  (`SCM_RIGHTS`); each packet on it is one subsystem body behind the
+  peer's configured name (naming the destination going out and the source
+  coming in). Audio and clipboard use separate socketpairs (built from the
+  same channel type in `niox-ipc` and generic relay in `nioxd`), so a
+  large clipboard transfer never fills audio's buffer or delays real-time
+  audio, and the two engines run on independent threads. Each channel
+  lasts exactly as long as that control connection, so a crashed
+  niox-session frees it with nothing left in `/run/niox`. nioxd forwards
+  both ways without ever blocking: outbound packets are sealed and sent as
+  `Subsystem::Audio` or `Subsystem::Clipboard`, and inbound ones are
+  written to the channel from the transport's driver thread with a
+  non-blocking send, dropped if niox-session has fallen behind (Roc
+  conceals audio loss; clipboard's reliable layer retransmits). Outbound
+  packets are read on a thread of nioxd's own per channel and sent from
+  there. The extra local hop costs microseconds.
+- **One niox-session gets the session channels: the active seat's.** More
   than one can be connected (fast user switching, or a lingering user
   plus a desktop login). nioxd identifies each connection's user with
-  `SO_PEERCRED` and grants the channel to the user active on `seat0`
-  (`ACTIVE_UID=` in `/run/systemd/seats/seat0`, no D-Bus needed),
-  moving it when the active user changes. Only that user's PipeWire can
-  use the audio devices anyway, since logind gives device access to the
-  active session. When the active user has no niox-session asking
-  (nobody active, as on a headless host with a lingering user; a login
-  screen, whose user runs none; or a user outside the `niox` group), the
-  first to ask gets it and keeps it until it disconnects or the active
-  user's niox-session asks. nioxd rereads the seat every half second
-  while anyone is asking.
+  `SO_PEERCRED` and grants the audio and clipboard channels to the user
+  active on `seat0` (`ACTIVE_UID=` in `/run/systemd/seats/seat0`, no
+  D-Bus needed), moving them when the active user changes. Only that
+  user's session owns the active desktop and audio devices anyway, since
+  logind gives device access to the active session. When the active user
+  has no niox-session asking (nobody active, as on a headless host with a
+  lingering user; a login screen, whose user runs none; or a user outside
+  the `niox` group), the first to ask gets the channel and keeps it until
+  it disconnects or the active user's niox-session asks. nioxd rereads
+  the seat every half second while anyone is asking.
 
 ### Local IPC (nioxd ↔ niox-session / nioxctl)
 
@@ -187,26 +190,27 @@ user session.
   reloads, status) so there's no reason to reach for a binary format or
   protobuf here. Details are in `niox_ipc::protocol`:
   - Requests carry a `cmd` (`status`, `focus`, `subscribe`, `reload`,
-    `audio`, `config`, `edit`, `capture_hotkey`), and each gets exactly
-    one reply, in order (`status`, `ok`, `reloaded` listing what
-    changed, `config`, `edited`, `hotkey`, or `error` with a message).
+    `audio`, `clipboard`, `config`, `edit`, `capture_hotkey`), and each
+    gets exactly one reply, in order (`status`, `ok`, `reloaded` listing
+    what changed, `config`, `edited`, `hotkey`, or `error` with a message).
   - `config` returns the config file's editable part (everything but
     the private key) and its revision, a hash of the file. `edit`
     carries a list of changes (add, change, or remove a peer; set or
-    unset a `[transport]`, `[km]`, or `[audio]` field), applied all or
-    none, and the revision they were made against. A stale revision, or
-    a result that fails validation, is refused with the file untouched;
-    the error names the field (`field`) or says it was stale (`stale`).
-    Otherwise the reply is `edited`, with the new revision and what the
-    reload changed (see "Control plane").
+    unset a `[transport]`, `[km]`, `[audio]`, or `[clipboard]` field),
+    applied all or none, and the revision they were made against. A stale
+    revision, or a result that fails validation, is refused with the file
+    untouched; the error names the field (`field`) or says it was stale
+    (`stale`). Otherwise the reply is `edited`, with the new revision and
+    what the reload changed (see "Control plane").
   - `capture_hotkey` is answered `hotkey`, with the evdev codes of the
     next key combination pressed on the host's keyboards, once all its
     keys are up; or an error after its timeout (10s by default, at most
     60s) or on a machine that hosts no clients. The capture is
     cancelled if the connection closes first.
-  - `audio` asks for the audio channel and is answered `ok`. Then, for as
-    long as the connection is open, an `audio` event says whenever it
-    gets the channel (the fd comes with that line) or loses it.
+  - `audio` and `clipboard` ask for the audio or clipboard channel and are
+    answered `ok`. Then, for as long as the connection is open, an `audio`
+    or `clipboard` event says whenever it gets that channel (the fd comes
+    with that line) or loses it.
   - `subscribe` replies with a status snapshot, then sends an `event`
     line for every change: `focus` (where focus moved), `peer` (one
     peer's new status), or `status` (the full status, when something
@@ -234,8 +238,11 @@ user session.
   stale mouse-move should never be retransmitted). Audio uses Roc
   (FEC, clock-drift correction) for encoding/decoding, with its packets
   carried over niox's own encrypted transport rather than Roc's built-in
-  sockets (see "Audio protocol" below). Video, when
-  it exists, will pick per-platform based on capture/encode constraints.
+  sockets (see "Audio protocol" below). Clipboard uses a bounded-window
+  reliable chunk protocol over the same encrypted UDP transport (see
+  "Clipboard protocol" below), avoiding a second socket, key, or firewall
+  port. Video, when it exists, will pick per-platform based on
+  capture/encode constraints.
 - **Encryption/auth**: a Noise protocol handshake (via a vetted library,
   `snow` — not hand-rolled crypto primitives) performed per
   host↔client session, followed by per-packet ChaCha20-Poly1305 AEAD
@@ -266,8 +273,10 @@ user session.
   associated data (snow's stateless mode has none); every field is still
   bound, because the counter is the nonce and a changed index selects
   keys that won't open the datagram. The first plaintext byte names the
-  subsystem (`km`, `audio`), so all subsystems share one session per
-  peer; an empty payload is a keepalive.
+  subsystem (`km`, `audio`, `clipboard`), so all subsystems share one
+  session per peer; an empty payload is a keepalive. Adding a new
+  subsystem byte doesn't bump the transport version: an older peer drops
+  unknown subsystem bytes without breaking KM or audio.
 - **Sessions and liveness** (`niox_transport::Endpoint`): one UDP socket
   per nioxd (dual-stack) serves every configured peer, and a driver
   thread owns all handshake and timer state. Senders on any thread
@@ -535,6 +544,110 @@ user session.
       the channel's incoming bodies to the streams. If PipeWire isn't
       running, or restarts, the engine reconnects with backoff (1s
       doubling to 10s) and reapplies the plan.
+- **Clipboard protocol** (`niox-clipboard`, run inside `niox-session`):
+  - *Scope and MIME types.* Shares the `CLIPBOARD` selection (Ctrl+C /
+    Ctrl+V) only — not `PRIMARY` (middle-click), which `org.freedesktop.portal.Clipboard`
+    does not expose and which is noisy to sync on every mouse highlight.
+    Only a strict allowlist of portable MIME types is offered and
+    accepted: `text/plain;charset=utf-8`, `text/plain`, `text/html`,
+    `image/png`, `image/jpeg`, `image/webp`, `image/gif`, and
+    `image/svg+xml` (X11 maps `UTF8_STRING` to `text/plain;charset=utf-8`,
+    falling back to `STRING` on read). Everything else is dropped on both
+    ends — including desktop-private hints, X11 meta-targets (`TARGETS`,
+    `TIMESTAMP`, `MULTIPLE`, `SAVE_TARGETS`), uncompressed bitmaps
+    (`image/bmp`, `image/tiff`), and local file lists (`text/uri-list`,
+    `x-special/gnome-copied-files`, `application/x-kde-cutselection`),
+    which would paste broken or wrong local paths on another machine.
+    Payload size is capped by `[clipboard] max_size_mb` (default 16 MiB,
+    range 1–64 MiB), enforced on both sender and receiver.
+  - *Lazy pull and star relay.* Always synced across all connected peers
+    regardless of KM focus, but **data is fetched only on paste**. When a
+    local app takes the clipboard, `niox-session` filters its MIME types
+    through the allowlist, assigns a new `offer_id`, and sends a tiny
+    `Offer` message (metadata only, fits in one datagram) to its
+    connected peers; no payload bytes cross the LAN until an app (or a
+    local clipboard manager) asks to paste one MIME type. Clients talk to
+    their connected host(s), and a host both claims its own clipboard and
+    relays offers and clears to every other connected client (recording
+    the source client). When Client B pastes an offer originated by
+    Client A, Client B sends `Request` to the host, which serves from its
+    cache if already fetched or forwards the request upstream to Client A
+    (coalescing concurrent requests for the same `(offer_id, mime_type)`).
+    Each machine caches fetched `(offer_id, mime_type)` payloads while
+    that offer remains active (cleared as soon as a newer offer replaces
+    it), so repeated pastes — or a clipboard manager pulling immediately
+    followed by Ctrl+V — cost zero extra round trips. Nothing is pushed
+    automatically when a peer connects, avoiding startup overwrite races;
+    disconnecting a peer clears any active offer sourced from it and
+    aborts its in-flight transfers.
+  - *Loop prevention.* Two layers prevent ping-pong loops. First, each
+    desktop backend suppresses selection-change events caused by our own
+    selection ownership (Wayland source identity, portal
+    `session_is_owner`, X11 owner window ID). Second, because desktop
+    clipboard managers such as KDE Klipper may immediately read a remote
+    offer and re-claim ownership with the exact same bytes, a local
+    ownership change shortly after setting a remote offer with matching
+    MIME types is checked against a BLAKE2s digest of the cached remote
+    content and ignored if identical. Relayed offers are never echoed back
+    to the peer that sent them.
+  - *Wire format and reliable transfer.* All messages travel as
+    `Subsystem::Clipboard` bodies (≤ 1247 bytes), driven by a pure,
+    socket-free state machine in `niox-clipboard`:
+    - *Control messages* (one datagram each): `Offer` (`offer_id`, MIME
+      list), `Clear` (`offer_id`), `OfferAck` (`offer_id`), `Request`
+      (`transfer_id`, `offer_id`, MIME type), `Cancel` (`transfer_id`),
+      and `Abort` (`transfer_id`, reason: stale offer, unsupported MIME,
+      too large, read failed, or cancelled). `Offer` and `Clear` retry
+      with bounded backoff (100ms doubling to 1.6s, stopping after 5
+      attempts / ~3.1s if unacknowledged), so a KM-only or older peer
+      isn't spammed indefinitely.
+    - *Bulk data* uses fixed 1200-byte chunks: `Data` (`transfer_id`,
+      `total_len`, `chunk_index`, reserved `flags`, payload; carrying
+      `total_len` in every chunk avoids a setup RTT and lets the receiver
+      enforce `max_size` immediately) and `Ack` (`transfer_id`, cumulative
+      `base`, 64-bit SACK bitmap for chunks `base + 1..=base + 64`;
+      `base == total_chunks` completes the transfer). A 32-chunk sliding
+      window (~38 KiB in flight) saturates LAN links in a few RTTs while
+      keeping UDP buffers clear for KM and audio. The receiver ACKs every
+      8 chunks, immediately on a gap or completion, or after a ~5ms
+      delayed-ACK timer, and keeps a brief (~5s) tombstone for completed
+      transfers so a lost final `Ack` is answered cleanly. The sender
+      retransmits unacked chunks on a 50ms→500ms RTO and aborts after 5s
+      without progress; concurrent transfers per peer and local pipe
+      reads/writes are bounded (e.g. 2 per direction, 5s timeout).
+  - *Desktop backends (in `niox-session`).* Chosen automatically and
+    reconnected with backoff if the compositor or portal restarts. Since
+    `niox-session.service` starts at `default.target` (so lingering
+    headless users work too), it reads `WAYLAND_DISPLAY` / `DISPLAY` from
+    its environment and, if absent, queries `systemd --user`'s imported
+    environment (`org.freedesktop.systemd1.Manager.Environment`) to find
+    a graphical session started after it:
+    - *Wayland data-control*: Preferred when `WAYLAND_DISPLAY` is set and
+      the compositor advertises `ext_data_control_manager_v1` (falling
+      back to `zwlr_data_control_manager_v1`) — covers KDE Plasma / KWin,
+      wlroots (Sway, Hyprland), and Smithay (Niri, COSMIC) with no
+      permission dialogs or top-bar indicators. Pure Rust (`wayland-client`
+      + `wayland-protocols` + `wayland-protocols-wlr`), no C libraries,
+      `AF_UNIX` only.
+    - *XDG Desktop Portal (GNOME Wayland)*: Used when `WAYLAND_DISPLAY` is
+      set and the compositor does not advertise data-control (Mutter /
+      GNOME Shell). Uses `org.freedesktop.portal.Clipboard` attached to
+      `org.freedesktop.portal.RemoteDesktop` over the session D-Bus
+      (`zbus`, already in `niox-session` via `ksni`), requesting
+      `persist_mode = 2` and saving `restore_token` to
+      `$XDG_STATE_HOME/niox/clipboard-portal-token` (`0600`) so the user
+      only authorizes once. Listens for `Session.Closed` (e.g. screen
+      lock) to restore quietly with the saved token, and backs off without
+      repeating dialogs if the user denies access. Exact `SelectDevices`
+      options, indicator behavior, and screen-lock recovery are confirmed
+      in the desktop spike before implementation.
+    - *X11*: Used when `WAYLAND_DISPLAY` is unset and `DISPLAY` is set.
+      Pure Rust (`x11rb`) with `XFixes` (`SelectSelectionInput` on
+      `CLIPBOARD`) and ICCCM `SelectionRequest` / `SelectionNotify` /
+      `INCR` for large payloads, `AF_UNIX` only.
+    - *Headless*: With no display, no desktop backend attaches; a headless
+      host running a lingering `niox-session` can still relay clipboard
+      offers and transfers between connected clients.
 - **Reloading** (`SIGHUP`, i.e. `systemctl reload nioxd`, or `nioxctl
   reload`). nioxd re-reads its config; an invalid one is refused and the
   running config kept. Otherwise the change is applied in place. What
@@ -612,7 +725,8 @@ user session.
   tooltip says where focus is. Its menu switches focus, toggles
   per-client focus-cycle skip (a `set_peer` edit), mutes clients
   (runtime state in niox-session's mixer, lost when it restarts),
-  toggles follow-focus (an `audio.mode` edit), and, once
+  toggles follow-focus (an `audio.mode` edit), toggles clipboard sharing
+  (a `clipboard.enabled` edit), and, once
   `niox-settings` is installed, opens it as a transient unit of the
   user's service manager (`systemd-run --user`), outside niox-session's
   sandbox. Menu actions run on a thread of their own, each over a new
@@ -654,10 +768,11 @@ niox/
   Cargo.toml           # workspace root
   crates/
     nioxd/             # bin: privileged system service — config owner, KM capture/send/receive/uinput
-    niox-session/      # bin: user-session process — audio, tray icon
+    niox-session/      # bin: user-session process — audio, clipboard, tray icon
     nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits, hotkey capture)
     niox-km/           # evdev/uinput capture + virtual input, hotkey/focus logic
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
+    niox-clipboard/    # clipboard protocol, reliable SACK transfer, Wayland/portal/X11 backends
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)
     niox-transport/    # Noise handshake + AEAD-wrapped UDP, shared by subsystems
     niox-ipc/          # UDS control channel (nioxd <-> niox-session/nioxctl)
@@ -727,6 +842,10 @@ once it has a design.
   mode = "always-mix"   # or "follow-focus": a host plays only the focused client
   latency_ms = 200      # a host's latency target for its clients' audio (10-2000)
 
+  [clipboard]           # applied by niox-session; all optional
+  enabled = true
+  max_size_mb = 16      # largest clipboard item to transfer, in MiB (1-64)
+
   [[peer]]
   name = "desk"
   address = "192.168.1.20"    # IP or hostname, optional :port
@@ -795,10 +914,13 @@ once it has a design.
   Since it feeds peers' audio to libroc's C decoder, it's sandboxed as
   far as a user manager allows without mount namespaces:
   `NoNewPrivileges=`, `LockPersonality=`, `RestrictSUIDSGID=`, native
-  syscalls only, `AF_UNIX` only (the audio channel and PipeWire),
+  syscalls only, `AF_UNIX` only (the audio and clipboard channels,
+  PipeWire, Wayland, session D-Bus, and local X11),
   `MemoryDenyWriteExecute=`, and `RestrictNamespaces=`. Not
   `RestrictRealtime=`, since PipeWire clients may take realtime
-  scheduling. The tray's icons ship with it, in the hicolor theme
+  scheduling. Clipboard's Wayland, portal, and X11 backends are pure Rust,
+  so `niox-session` needs no extra system libraries beyond PipeWire and
+  libroc. The tray's icons ship with it, in the hicolor theme
   (`dist/icons/`, generated by `tools/icons/gen-icons.py`).
   - A headless host runs it under a lingering user in the `niox` and
     `audio` groups: logind only grants the sound card to the user active
@@ -817,7 +939,6 @@ once it has a design.
   acceptable latency budget) aren't defined yet. The transport
   abstraction exists to leave room for it, but
   nothing further should be assumed until that design happens separately.
-- Clipboard sharing.
 - Per-client audio volume controls beyond mute.
 - Windows and mobile client support. Each platform has two separate
   problems, transport and capture, and the notes carried over from

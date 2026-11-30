@@ -78,10 +78,51 @@ secondary target. macOS is deferred (see below).
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
 - [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
-- [ ] **Clipboard sharing** — share clipboard contents between host and
-  clients (needs a design pass first — desktop clipboard integration in
-  `niox-session`, reliable transport over `nioxd`, and scope/MIME types;
-  split into smaller steps once designed).
+- [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
+  paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
+  via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`
+  persistence, top-bar indicator, and screen-lock recovery) and Fedora KDE
+  (`niox-client-b`: Wayland `ext-data-control-v1` alongside Klipper
+  re-ownership) test VMs, plus `niox-session.service` display environment
+  discovery (`WAYLAND_DISPLAY`/`DISPLAY` from `systemd --user`). Record any
+  verified adjustments in `ARCHITECTURE.md`.
+- [ ] **Clipboard channel through nioxd + config** — add
+  `Subsystem::Clipboard` to `niox-transport` (keeping protocol version 4),
+  `[clipboard]` (`enabled`, `max_size_mb`) to `niox-config`, `niox-ipc`
+  (`Status`, `ConfigView`, `Edit`/`Setting`), and `nioxctl`, and
+  generalize the socketpair channel / active-seat arbiter in `niox-ipc`
+  and relay in `nioxd` so `niox-session` gets a dedicated clipboard
+  socketpair separate from audio.
+- [ ] **Clipboard: protocol + reliable transfer** — create the
+  `niox-clipboard` crate with its socket-free core: wire framing for
+  offers, clears, requests, cancellations, and aborts; MIME allowlist and
+  `max_size_mb` caps; bounded-window SACK chunk transfer (1200-byte chunks,
+  32-chunk window, 64-bit SACK bitmap, RTO/tombstones); star-relay and
+  active-offer cache state machine; and Klipper loop-prevention digests,
+  unit-tested under simulated loss, reordering, duplication, disconnects,
+  and multi-client relay.
+- [ ] **Clipboard: Wayland data-control + niox-session wiring** —
+  implement the pure-Rust Wayland `ext-data-control-v1` (with
+  `zwlr-data-control-manager-v1` fallback) backend in `niox-clipboard`,
+  wire the clipboard engine into `niox-session` (with `systemd --user`
+  display environment discovery, headless relay fallback, and reconnect
+  backoff), and verify text, HTML, and image copy-paste (including
+  Klipper loop resistance) on `niox-client-b`.
+- [ ] **Clipboard: GNOME portal backend** — implement the
+  `org.freedesktop.portal.Clipboard` (`RemoteDesktop` + persisted
+  `restore_token` in `$XDG_STATE_HOME/niox/`) backend over `zbus` in
+  `niox-clipboard` with screen-lock recovery and denial backoff, and
+  verify end-to-end 3-machine star relay (text, HTML, and images across
+  GNOME host ↔ GNOME client ↔ KDE client, plus token restore across
+  restarts) on `niox-host`, `niox-client-a`, and `niox-client-b`.
+- [ ] **Clipboard: X11 backend** — implement the pure-Rust X11 backend
+  (`x11rb` + `XFixes` + ICCCM `SelectionRequest`/`SelectionNotify`/`INCR`)
+  in `niox-clipboard` for non-Wayland sessions, verified with automated
+  `Xvfb` tests covering small and multi-megabyte (`INCR`) transfers.
+- [ ] **Clipboard UI + packaging** — add a clipboard toggle to the tray
+  menu, a Clipboard section (`enabled`, `max_size_mb`) to `niox-settings`,
+  update `README.md`, `rpm/niox.spec`, and `debian/control` descriptions,
+  and verify the packaged RPM and `.deb` builds.
 
 ## Explicitly deferred
 
