@@ -79,13 +79,7 @@ secondary target. macOS is deferred (see below).
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
 - [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
 - [x] **Audio: diagnostics and drop logging** — rate-limited warnings with drop/xrun counters for Roc late-packet, unrecovered FEC, latency-tuner, and watchdog events, `nioxd`/`niox-session` IPC drops, and PipeWire xruns/overruns.
-- [ ] **Audio: real-time PipeWire path** — move `niox_sink` and host
-  player `process()` callbacks in `niox-audio` onto PipeWire's RT thread
-  (`StreamFlags::RT_PROCESS`) behind lock-free ringbuffers to a worker
-  thread running Roc encode/decode and IPC, removing mutexes, syscalls,
-  and `apply_plan`/timer contention from the audio hot path; eliminate
-  the per-packet `Vec` allocation in `niox_ipc::AudioChannel::try_send`;
-  and verify glitch-free audio under CPU load on the test VMs.
+- [x] **Audio: real-time PipeWire path** — `niox_sink` and host players run `process()` on PipeWire's RT thread (`StreamFlags::RT_PROCESS`) behind lock-free SPSC stereo ringbuffers (`StereoRing`) to an audio worker thread, with zero-alloc `sendmsg` in `AudioChannel::try_send`, verified glitch-free under CPU load on the test VMs.
 - [ ] **Audio: Roc packet interleaving and FEC tuning** — enable Roc
   `packet_interleaving` in `niox-roc` / `niox-audio` and evaluate FEC
   block sizing and repair-packet burst pacing so short LAN/Wi-Fi burst

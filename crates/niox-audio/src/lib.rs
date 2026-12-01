@@ -44,6 +44,7 @@
 
 mod diag;
 mod engine;
+mod ring;
 mod streams;
 
 use niox_roc::{Context, Decoder, DecoderConfig, Encoder, EncoderConfig, Interface};

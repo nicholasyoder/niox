@@ -132,11 +132,12 @@ pub(crate) struct Streams {
     context: Context,
     out: Out,
     plan: Mutex<Plan>,
-    senders: Mutex<HashMap<String, Sender>>,
+    senders: Mutex<HashMap<Arc<str>, Arc<Sender>>>,
     /// Each host's playback delay, as it last reported it. Kept apart
     /// from the senders, which a pause replaces.
     output_delays: Mutex<HashMap<String, Duration>>,
     /// When the sink last captured anything, and how much audio that was.
+    #[cfg(test)]
     last_capture: Mutex<Option<(Instant, Duration)>>,
     receivers: Mutex<HashMap<String, Playing>>,
     /// Clients whose first bodies have asked for a receiver that hasn't
@@ -172,6 +173,7 @@ impl Streams {
             plan: Mutex::default(),
             senders: Mutex::default(),
             output_delays: Mutex::default(),
+            #[cfg(test)]
             last_capture: Mutex::default(),
             receivers: Mutex::default(),
             wanted: Mutex::default(),
@@ -199,13 +201,13 @@ impl Streams {
         }
         {
             let mut senders = lock(&self.senders);
-            senders.retain(|peer, _| plan.send_to.contains(peer));
+            senders.retain(|peer, _| plan.send_to.iter().any(|p| p == &**peer));
             lock(&self.output_delays).retain(|peer, _| plan.send_to.contains(peer));
             for peer in &plan.send_to {
-                if !senders.contains_key(peer) {
+                if !senders.contains_key(peer.as_str()) {
                     match Sender::new(&self.context, &encoder_config()) {
                         Ok(sender) => {
-                            senders.insert(peer.clone(), sender);
+                            senders.insert(Arc::from(peer.as_str()), Arc::new(sender));
                         }
                         Err(e) => warn!(peer, "can't start an audio stream: {e}"),
                     }
@@ -249,7 +251,8 @@ impl Streams {
                 }
             })
         } else if channel.to_sender() {
-            match lock(&self.senders).get(peer) {
+            let sender = lock(&self.senders).get(peer).cloned();
+            match sender {
                 Some(sender) => sender.receive(body),
                 None => return Delivery::Dropped,
             }
@@ -411,11 +414,19 @@ impl Streams {
         gone
     }
 
-    /// Sends captured samples (interleaved, [`FORMAT`]) to every host.
+    /// Sends captured samples (interleaved, [`FORMAT`]) to every host,
+    /// restarting encoders first if `gap` reports a capture pause longer than
+    /// [`CAPTURE_GAP`]. Runs on the audio worker thread (never the RT thread).
+    pub(crate) fn capture_frames(&self, samples: &[f32], gap: Option<Duration>) {
+        self.capture_frames_at(samples, gap, Instant::now());
+    }
+
+    #[cfg(test)]
     pub(crate) fn capture(&self, samples: &[f32]) {
         self.capture_at(samples, Instant::now());
     }
 
+    #[cfg(test)]
     fn capture_at(&self, samples: &[f32], now: Instant) {
         let length = Duration::from_secs_f64(
             (samples.len() / FORMAT.channels.count()) as f64 / f64::from(FORMAT.rate),
@@ -426,35 +437,49 @@ impl Streams {
                 let elapsed = now.saturating_duration_since(last);
                 (elapsed > prev_len + CAPTURE_GAP).then(|| elapsed.saturating_sub(prev_len))
             });
-        let mut senders = lock(&self.senders);
-        if let Some(gap) = gap {
-            let gap_ms = gap.as_millis();
-            info!(
-                gap_ms,
-                "audio capture resumed after {gap_ms}ms gap; restarting streams"
-            );
-            for (peer, sender) in senders.iter_mut() {
-                match Sender::new(&self.context, &encoder_config()) {
-                    Ok(fresh) => *sender = fresh,
-                    Err(e) => warn!(peer, "restarting audio stream after gap: {e}"),
+        self.capture_frames_at(samples, gap, now);
+    }
+
+    fn capture_frames_at(&self, samples: &[f32], gap: Option<Duration>, now: Instant) {
+        let snapshot: Vec<(Arc<str>, Arc<Sender>)> = {
+            let mut senders = lock(&self.senders);
+            if let Some(gap) = gap {
+                let gap_ms = gap.as_millis();
+                info!(
+                    gap_ms,
+                    "audio capture resumed after {gap_ms}ms gap; restarting streams"
+                );
+                for (peer, sender) in senders.iter_mut() {
+                    match Sender::new(&self.context, &encoder_config()) {
+                        Ok(fresh) => *sender = Arc::new(fresh),
+                        Err(e) => warn!(peer = %peer, "restarting audio stream after gap: {e}"),
+                    }
                 }
             }
-        }
-        for (peer, sender) in senders.iter() {
+            senders
+                .iter()
+                .map(|(peer, sender)| (Arc::clone(peer), Arc::clone(sender)))
+                .collect()
+        };
+        for (peer, sender) in &snapshot {
             if let Err(e) = sender.push(samples, |body| (self.out)(peer, body)) {
                 if let Some(report) = lock(&self.diag).encode_errors.record(now) {
                     if report.suppressed > 0 {
                         warn!(
-                            peer,
+                            peer = %peer,
                             dropped = report.total,
                             suppressed = report.suppressed,
                             "encoding audio failed: {e}"
                         );
                     } else {
-                        warn!(peer, dropped = report.total, "encoding audio failed: {e}");
+                        warn!(
+                            peer = %peer,
+                            dropped = report.total,
+                            "encoding audio failed: {e}"
+                        );
                     }
                 } else {
-                    debug!(peer, "encoding audio failed: {e}");
+                    debug!(peer = %peer, "encoding audio failed: {e}");
                 }
             }
         }
@@ -466,12 +491,15 @@ impl Streams {
     /// a player into the niox sink has to wait for every host. `None`
     /// until Roc's latency is reported.
     pub(crate) fn send_latency(&self) -> Option<Duration> {
-        let senders = lock(&self.senders);
+        let snapshot: Vec<(Arc<str>, Arc<Sender>)> = lock(&self.senders)
+            .iter()
+            .map(|(peer, sender)| (Arc::clone(peer), Arc::clone(sender)))
+            .collect();
         let delays = lock(&self.output_delays);
-        senders
+        snapshot
             .iter()
             .filter_map(|(peer, sender)| {
-                let delay = delays.get(peer).copied().unwrap_or_default();
+                let delay = delays.get(&**peer).copied().unwrap_or_default();
                 Some(sender.latency()?.saturating_add(delay))
             })
             .max()
@@ -492,16 +520,10 @@ impl Streams {
         }
     }
 
-    /// Fills `samples` (interleaved, [`FORMAT`]) with `peer`'s audio at
-    /// the plan's gain, faded by `fader`, sending the receiver's feedback
-    /// back to it.
-    pub(crate) fn play(
-        &self,
-        peer: &str,
-        receiver: &Receiver,
-        fader: &mut Fader,
-        samples: &mut [f32],
-    ) {
+    /// Decodes `peer`'s next frames into `samples` (interleaved, [`FORMAT`])
+    /// and sends the receiver's feedback back to `peer`. Runs on the audio
+    /// worker thread; the PipeWire RT thread applies the mute fader.
+    pub(crate) fn decode(&self, peer: &str, receiver: &Receiver, samples: &mut [f32]) {
         // Decoded even when muted, so the stream stays current.
         if let Err(e) = receiver.pop(samples, |body| (self.out)(peer, body)) {
             if let Some(report) = lock(&self.diag).decode_errors.record(Instant::now()) {
@@ -520,6 +542,20 @@ impl Streams {
             }
             samples.fill(0.0);
         }
+    }
+
+    /// Fills `samples` (interleaved, [`FORMAT`]) with `peer`'s audio at
+    /// the plan's gain, faded by `fader`, sending the receiver's feedback
+    /// back to it.
+    #[cfg(test)]
+    pub(crate) fn play(
+        &self,
+        peer: &str,
+        receiver: &Receiver,
+        fader: &mut Fader,
+        samples: &mut [f32],
+    ) {
+        self.decode(peer, receiver, samples);
         fader.apply(samples, self.gain(peer));
     }
 }
@@ -536,19 +572,28 @@ impl Fader {
         Self { gain }
     }
 
+    /// Advances the gain by one stereo frame toward `target` and returns the
+    /// gain to apply to that frame.
+    #[inline]
+    pub(crate) fn next_frame(&mut self, target: f32) -> f32 {
+        let step = 1.0 / (FADE.as_secs_f32() * FORMAT.rate as f32);
+        if self.gain < target {
+            self.gain = (self.gain + step).min(target);
+        } else if self.gain > target {
+            self.gain = (self.gain - step).max(target);
+        }
+        self.gain
+    }
+
     /// Scales interleaved stereo `samples`, moving the gain toward
     /// `target` one step per frame.
+    #[cfg(test)]
     pub(crate) fn apply(&mut self, samples: &mut [f32], target: f32) {
-        let step = 1.0 / (FADE.as_secs_f32() * FORMAT.rate as f32);
         for frame in samples.chunks_mut(2) {
-            if self.gain < target {
-                self.gain = (self.gain + step).min(target);
-            } else if self.gain > target {
-                self.gain = (self.gain - step).max(target);
-            }
-            if self.gain != 1.0 {
+            let gain = self.next_frame(target);
+            if gain != 1.0 {
                 for s in frame {
-                    *s *= self.gain;
+                    *s *= gain;
                 }
             }
         }

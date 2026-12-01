@@ -16,12 +16,12 @@
 //! nioxd, it's who sent it. The config limits names to 255 bytes
 //! (`niox_config::MAX_PEER_NAME`), so every peer can be addressed.
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use rustix::net::{
-    AddressFamily, RecvFlags, SendFlags, Shutdown, SocketFlags, SocketType, recv, send, shutdown,
-    socketpair,
+    AddressFamily, RecvFlags, SendAncillaryBuffer, SendFlags, Shutdown, SocketFlags, SocketType,
+    recv, sendmsg, shutdown, socketpair,
 };
 
 /// The largest body a packet carries: a transport datagram's worth,
@@ -69,8 +69,14 @@ impl AudioChannel {
     }
 
     fn send_with(&self, peer: &str, body: &[u8], flags: SendFlags) -> io::Result<bool> {
-        let packet = encode(peer, body)?;
-        match send(&self.fd, &packet, flags) {
+        let name_len = [validate(peer, body)?];
+        let iov = [
+            IoSlice::new(&name_len),
+            IoSlice::new(peer.as_bytes()),
+            IoSlice::new(body),
+        ];
+        let mut control = SendAncillaryBuffer::default();
+        match sendmsg(&self.fd, &iov, &mut control, flags) {
             Ok(_) => Ok(true),
             Err(rustix::io::Errno::AGAIN) => Ok(false),
             Err(e) => Err(e.into()),
@@ -120,7 +126,7 @@ impl AsFd for AudioChannel {
     }
 }
 
-fn encode(peer: &str, body: &[u8]) -> io::Result<Vec<u8>> {
+fn validate(peer: &str, body: &[u8]) -> io::Result<u8> {
     let name_len = u8::try_from(peer.len())
         .ok()
         .filter(|&n| n > 0)
@@ -136,11 +142,7 @@ fn encode(peer: &str, body: &[u8]) -> io::Result<Vec<u8>> {
             format!("audio body of {} bytes exceeds {MAX_BODY}", body.len()),
         ));
     }
-    let mut packet = Vec::with_capacity(1 + peer.len() + body.len());
-    packet.push(name_len);
-    packet.extend_from_slice(peer.as_bytes());
-    packet.extend_from_slice(body);
-    Ok(packet)
+    Ok(name_len)
 }
 
 fn decode(packet: &[u8]) -> io::Result<Packet<'_>> {
@@ -163,6 +165,8 @@ fn invalid(message: String) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    use rustix::net::send;
+
     use super::*;
 
     #[test]

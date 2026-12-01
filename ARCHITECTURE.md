@@ -505,13 +505,13 @@ user session.
       Roc's feedback reports the measured end-to-end latency, it
       switches to that plus the host's playback delay, and follows it
       when it moves by 15ms or more (the longest of the hosts', with
-      several). Roc's latency stops where the host's player reads the
+      several). Roc's latency stops where the host's worker reads the
       decoder, so once a second each player on the host measures the
       rest of the way (`pw_stream_get_time_n`: the graph's delay to the
       output device, which counts its quantum, filters, and the device's
       own latency, a Bluetooth output's included, plus the frames in the
-      stream's resampler) and sends it to its client on the delay
-      channel. A measured value outside 1ms–5s is taken for clocks that
+      stream's resampler and the player's playback ringbuffer) and sends
+      it to its client on the delay channel. A measured value outside 1ms–5s is taken for clocks that
       disagree (Roc's measure assumes synced clocks) and ignored. Apps
       that ignore reported latency still hear the full delay.
     - *Pauses.* PipeWire only runs the sink while something plays into
@@ -537,13 +537,25 @@ user session.
       client's audio is still received and decoded, and its player keeps
       running silent, so unmuting is immediate, with no new stream for
       Roc to pick up. Gain changes fade over 20ms rather than clicking.
-    - Both directions move through the engine on the PipeWire thread,
-      with no realtime thread: capture encodes and hands bodies to the
-      channel with a send that never waits, and a player decodes and
-      sends the receiver's feedback the same way. A reader thread passes
-      the channel's incoming bodies to the streams. If PipeWire isn't
-      running, or restarts, the engine reconnects with backoff (1s
-      doubling to 10s) and reapplies the plan.
+    - *Real-time PipeWire path.* Both `niox_sink` and host players run
+      their `process()` callbacks on PipeWire's realtime data thread
+      (`StreamFlags::RT_PROCESS`), decoupled from Roc and IPC by lock-free
+      SPSC stereo ringbuffers (`StereoRing`). The RT callbacks take no
+      locks, make no allocations or syscalls, and record xrun/overrun
+      diagnostics atomically; players apply their 20ms mute fader right on
+      the RT thread from an atomic mute flag so focus switches take effect
+      immediately. A dedicated worker thread drains `niox_sink`'s capture
+      ringbuffer into Roc encoders and keeps each streaming player's
+      playback ringbuffer topped up (at least 30ms / two quanta) from its
+      Roc decoder, sending outgoing packets through `AudioChannel::try_send`
+      with scatter-gather `sendmsg` (zero per-packet allocation) and
+      parking on a condvar when no stream is streaming. The PipeWire main
+      loop thread handles only control work (plan changes, stream
+      lifecycle, metadata, 1s timers, and polling RT diagnostics), so it
+      never contends with `process()`. A reader thread passes the
+      channel's incoming bodies to the streams. If PipeWire isn't running,
+      or restarts, the engine reconnects with backoff (1s doubling to 10s)
+      and reapplies the plan.
 - **Clipboard protocol** (`niox-clipboard`, run inside `niox-session`):
   - *Scope and MIME types.* Shares the `CLIPBOARD` selection (Ctrl+C /
     Ctrl+V) only — not `PRIMARY` (middle-click), which `org.freedesktop.portal.Clipboard`
