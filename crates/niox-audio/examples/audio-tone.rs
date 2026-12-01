@@ -40,7 +40,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use niox_audio::roc::{Channels, Clock, DecoderConfig, EncoderConfig, Fec, Format};
+use niox_audio::roc::{
+    Channels, Clock, DecoderConfig, EncoderConfig, Fec, Format, Resampler, ResamplerBackend,
+    ResamplerProfile, Wire,
+};
 use niox_audio::{Receiver, Sender};
 use niox_ipc::audio::MAX_PACKET;
 use niox_ipc::{AudioChannel, Client};
@@ -57,12 +60,18 @@ struct Args {
     /// Go through nioxd's audio channel instead, via its control socket.
     #[arg(long, value_name = "SOCKET")]
     via: Option<PathBuf>,
-    /// Frame sample rate. Packets are always 44.1 kHz on the wire; Roc
-    /// resamples.
+    /// Frame sample rate. The 48 kHz wire needs 48 kHz frames; with the
+    /// 44.1 kHz one, Roc resamples.
     #[arg(long, default_value_t = 48_000)]
     rate: u32,
     #[arg(long, value_enum, default_value_t = FecArg::Rs8m)]
     fec: FecArg,
+    /// Resampler backend, on either end.
+    #[arg(long, value_enum, default_value_t = BackendArg::Speex)]
+    resampler: BackendArg,
+    /// Resampler quality, on either end.
+    #[arg(long, value_enum, default_value_t = ProfileArg::Medium)]
+    quality: ProfileArg,
     #[command(subcommand)]
     command: Command,
 }
@@ -87,6 +96,47 @@ impl FecArg {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum BackendArg {
+    Default,
+    Builtin,
+    Speex,
+    Speexdec,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Default,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum WireArg {
+    #[value(name = "44100")]
+    Pcm44k1,
+    #[value(name = "48000")]
+    Pcm48k,
+}
+
+fn resampler(backend: BackendArg, profile: ProfileArg) -> Resampler {
+    Resampler {
+        backend: match backend {
+            BackendArg::Default => ResamplerBackend::Default,
+            BackendArg::Builtin => ResamplerBackend::Builtin,
+            BackendArg::Speex => ResamplerBackend::Speex,
+            BackendArg::Speexdec => ResamplerBackend::SpeexDec,
+        },
+        profile: match profile {
+            ProfileArg::Default => ResamplerProfile::Default,
+            ProfileArg::High => ResamplerProfile::High,
+            ProfileArg::Medium => ResamplerProfile::Medium,
+            ProfileArg::Low => ResamplerProfile::Low,
+        },
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Stream a test tone to a peer, until killed.
@@ -96,6 +146,9 @@ enum Command {
         /// Left channel frequency in Hz; the right is twice it.
         #[arg(long, default_value_t = 440.0)]
         freq: f32,
+        /// Packet sample rate (16-bit PCM either way).
+        #[arg(long, value_enum, default_value_t = WireArg::Pcm44k1)]
+        wire: WireArg,
         /// Audio per packet, in milliseconds.
         #[arg(long, default_value_t = 5)]
         packet_ms: u64,
@@ -142,6 +195,7 @@ fn main() -> anyhow::Result<()> {
         Command::Send {
             peer,
             freq,
+            wire,
             packet_ms,
             interleaving,
         } => {
@@ -149,10 +203,15 @@ fn main() -> anyhow::Result<()> {
                 &context,
                 &EncoderConfig {
                     frame: format,
+                    wire: match wire {
+                        WireArg::Pcm44k1 => Wire::Pcm44k1,
+                        WireArg::Pcm48k => Wire::Pcm48k,
+                    },
                     packet_length: Duration::from_millis(packet_ms),
                     packet_interleaving: interleaving,
                     fec: args.fec.fec(),
                     clock: Clock::Internal,
+                    resampler: resampler(args.resampler, args.quality),
                 },
             )?);
             let link = Link::start(&route, &peer, {
@@ -174,6 +233,7 @@ fn main() -> anyhow::Result<()> {
                     fec: args.fec.fec(),
                     clock: Clock::Internal,
                     target_latency: latency_ms.map(Duration::from_millis),
+                    resampler: resampler(args.resampler, args.quality),
                 },
             )?);
             let link = Link::start(&route, &peer, {

@@ -267,7 +267,7 @@ impl Receiver {
 mod tests {
     use std::time::Duration;
 
-    use niox_roc::{Channels, Clock, Fec, Format};
+    use niox_roc::Fec;
 
     use super::*;
 
@@ -275,31 +275,10 @@ mod tests {
 
     fn pair(fec: Fec) -> (Sender, Receiver) {
         let context = context().unwrap();
-        let frame = Format {
-            rate: RATE,
-            channels: Channels::Stereo,
-        };
-        let sender = Sender::new(
-            &context,
-            &EncoderConfig {
-                frame,
-                packet_length: Duration::from_millis(5),
-                packet_interleaving: false,
-                fec,
-                clock: Clock::External,
-            },
-        )
-        .unwrap();
-        let receiver = Receiver::new(
-            &context,
-            &DecoderConfig {
-                frame,
-                fec,
-                clock: Clock::External,
-                target_latency: Some(Duration::from_millis(40)),
-            },
-        )
-        .unwrap();
+        let sender = Sender::new(&context, &streams::encoder_config(fec)).unwrap();
+        let mut decoder = streams::decoder_config(Duration::from_millis(40));
+        decoder.fec = fec;
+        let receiver = Receiver::new(&context, &decoder).unwrap();
         (sender, receiver)
     }
 

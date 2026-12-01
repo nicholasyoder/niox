@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use niox_roc::{Channels, Clock, Context, DecoderConfig, EncoderConfig, Fec, Format};
+use niox_roc::{
+    Channels, Clock, Context, DecoderConfig, EncoderConfig, Fec, Format, Resampler,
+    ResamplerBackend, ResamplerProfile, Wire,
+};
 use tracing::{debug, info, warn};
 
 use crate::diag::RateLimit;
@@ -27,6 +30,19 @@ pub const FORMAT: Format = Format {
 
 /// Audio per packet (902-byte packets; see ARCHITECTURE.md).
 const PACKET_LENGTH: Duration = Duration::from_millis(5);
+
+/// Every stream's resampler: SpeexDSP at medium quality, on both ends.
+/// Through the 44.1 kHz wire and back, under 300 ppm of clock drift, it
+/// measured 85–88 dB SNR (THD+N) on a 1 kHz tone and 67–81 dB on 12 kHz
+/// at latency targets from 20ms to 200ms, with no transients. For low
+/// targets (20ms) Roc's default is its builtin resampler, which measured
+/// about 50 dB, so the backend is pinned. The high profile bought 0–4 dB for
+/// four times the CPU. (`niox-roc`'s `measure_quality` test; it also
+/// shows why the 48 kHz wire isn't used.)
+const RESAMPLER: Resampler = Resampler {
+    backend: ResamplerBackend::Speex,
+    profile: ResamplerProfile::Medium,
+};
 
 /// A pause in captured audio longer than this (past the end of the audio
 /// last captured, so a large quantum isn't one) restarts the streams to the
@@ -185,9 +201,12 @@ impl std::fmt::Debug for Streams {
     }
 }
 
-fn encoder_config(fec: Fec) -> EncoderConfig {
+pub(crate) fn encoder_config(fec: Fec) -> EncoderConfig {
     EncoderConfig {
         frame: FORMAT,
+        // Not the 48 kHz wire: Roc's resampler glitches on it (see
+        // `niox-roc`).
+        wire: Wire::Pcm44k1,
         packet_length: PACKET_LENGTH,
         // Keep libroc's within-block interleaver disabled for RS8M; `Pacer`
         // handles cross-block repair pacing and quantum smoothing instead
@@ -195,6 +214,18 @@ fn encoder_config(fec: Fec) -> EncoderConfig {
         packet_interleaving: false,
         fec,
         clock: Clock::External,
+        resampler: RESAMPLER,
+    }
+}
+
+pub(crate) fn decoder_config(latency: Duration) -> DecoderConfig {
+    DecoderConfig {
+        frame: FORMAT,
+        // Roc's receiver detects each block's dimensions itself.
+        fec: Fec::default(),
+        clock: Clock::External,
+        target_latency: Some(latency),
+        resampler: RESAMPLER,
     }
 }
 
@@ -352,15 +383,7 @@ impl Streams {
         if !plan.receive_from.iter().any(|p| p == peer) {
             return Ok(None);
         }
-        let receiver = Arc::new(Receiver::new(
-            &self.context,
-            &DecoderConfig {
-                frame: FORMAT,
-                fec: Fec::default(),
-                clock: Clock::External,
-                target_latency: Some(plan.latency),
-            },
-        )?);
+        let receiver = Arc::new(Receiver::new(&self.context, &decoder_config(plan.latency))?);
         lock(&self.receivers).insert(
             peer.to_owned(),
             Playing {

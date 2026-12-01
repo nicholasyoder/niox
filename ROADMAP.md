@@ -81,15 +81,7 @@ secondary target. macOS is deferred (see below).
 - [x] **Audio: diagnostics and drop logging** — rate-limited warnings with drop/xrun counters for Roc late-packet, unrecovered FEC, latency-tuner, and watchdog events, `nioxd`/`niox-session` IPC drops, and PipeWire xruns/overruns.
 - [x] **Audio: real-time PipeWire path** — `niox_sink` and host players run `process()` on PipeWire's RT thread (`StreamFlags::RT_PROCESS`) behind lock-free SPSC stereo ringbuffers (`StereoRing`) to an audio worker thread, with zero-alloc `sendmsg` in `AudioChannel::try_send`, verified glitch-free under CPU load on the test VMs.
 - [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
-- [ ] **Audio: native 48 kHz wire format and resampler quality** —
-  register a custom 48 kHz stereo packet encoding via
-  `roc_context_register_encoding()` on both ends in `niox-roc` to
-  eliminate the 48 kHz → 44.1 kHz → 48 kHz double resampling (removing
-  sender-side resampling completely), evaluate bumping Roc's
-  `resampler_profile` to `HIGH` (and `BUILTIN` vs. `SPEEX` for
-  clock-drift tracking), bump the transport protocol version if the
-  wire format changes incompatibly, and verify audio quality and latency
-  on the test VMs.
+- [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`

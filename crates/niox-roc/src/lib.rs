@@ -23,9 +23,26 @@
 //!
 //! # Formats
 //!
-//! Frames are interleaved 32-bit floats at any rate. On the wire Roc uses
-//! its built-in RTP payload types, 16-bit PCM at 44.1 kHz (mono or stereo
-//! to match the frames), and converts the rate as needed on both ends.
+//! Frames are interleaved 32-bit floats at any rate. On the wire samples
+//! are 16-bit PCM, at one of two [`Wire`] rates: 44.1 kHz with Roc's
+//! built-in RTP payload types (converted from and to the frame rate on
+//! both ends), or 48 kHz, which every [`Context`] registers under payload
+//! types of its own so 48 kHz frames cross without a rate conversion. A
+//! decoder tells the two apart by payload type and plays either.
+//!
+//! libroc 0.4 registers an encoding only as `ROC_FORMAT_PCM_FLOAT32`,
+//! but carries a registered encoding's packets as big-endian 16-bit PCM,
+//! the same samples as its built-in `L16` (a test pins this down, since
+//! [`EncoderConfig::max_packet_size`] counts on it).
+//!
+//! The 48 kHz wire isn't the better one with libroc 0.4. The decoder
+//! still resamples, to follow the clock drift between the two ends, and
+//! its SpeexDSP resampler, run at a ratio near 1:1, glitches whenever the
+//! latency tuner moves the ratio: a transient about 30 dB under the
+//! signal a few seconds into every stream and now and then after, which
+//! the 44.1 kHz round trip never shows. Roc's builtin resampler doesn't
+//! glitch there but is far noisier. The `measure_quality` test (ignored;
+//! run it in release) compares them.
 //!
 //! # Threads
 //!
@@ -97,13 +114,6 @@ impl Channels {
             Self::Stereo => sys::ROC_CHANNEL_LAYOUT_STEREO,
         }
     }
-
-    fn packet_encoding(self) -> sys::roc_packet_encoding {
-        match self {
-            Self::Mono => sys::ROC_PACKET_ENCODING_AVP_L16_MONO,
-            Self::Stereo => sys::ROC_PACKET_ENCODING_AVP_L16_STEREO,
-        }
-    }
 }
 
 /// The local side of a stream: interleaved 32-bit float frames.
@@ -124,9 +134,99 @@ impl Format {
     }
 }
 
-/// The sample rate of every packet on the wire (the built-in L16 RTP
-/// payload types).
-pub const WIRE_RATE: u32 = 44_100;
+/// How a stream's samples travel in packets: 16-bit PCM either way, at
+/// one of two rates. A decoder plays either; the encoder picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wire {
+    /// Roc's built-in RTP payload types (`L16` at 44.1 kHz), so other
+    /// frame rates are resampled on both ends.
+    #[default]
+    Pcm44k1,
+    /// 48 kHz, registered by every [`Context`] as RTP payload types
+    /// [`PCM48K_STEREO_PT`] and [`PCM48K_MONO_PT`]. Frames must be 48 kHz.
+    /// Cheaper, but see the crate docs before using it.
+    Pcm48k,
+}
+
+/// RTP payload type of stereo [`Wire::Pcm48k`] packets (from the dynamic
+/// range).
+pub const PCM48K_STEREO_PT: u8 = 100;
+
+/// RTP payload type of mono [`Wire::Pcm48k`] packets.
+pub const PCM48K_MONO_PT: u8 = 101;
+
+impl Wire {
+    /// The sample rate of this wire's packets.
+    pub fn rate(self) -> u32 {
+        match self {
+            Self::Pcm44k1 => 44_100,
+            Self::Pcm48k => 48_000,
+        }
+    }
+
+    fn packet_encoding(self, channels: Channels) -> sys::roc_packet_encoding {
+        match (self, channels) {
+            (Self::Pcm44k1, Channels::Mono) => sys::ROC_PACKET_ENCODING_AVP_L16_MONO,
+            (Self::Pcm44k1, Channels::Stereo) => sys::ROC_PACKET_ENCODING_AVP_L16_STEREO,
+            (Self::Pcm48k, Channels::Mono) => sys::roc_packet_encoding::from(PCM48K_MONO_PT),
+            (Self::Pcm48k, Channels::Stereo) => sys::roc_packet_encoding::from(PCM48K_STEREO_PT),
+        }
+    }
+}
+
+/// Which resampler Roc uses (for rate conversion and, on a decoder,
+/// clock-drift compensation) and at what quality. Encoder and decoder
+/// choose independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Resampler {
+    pub backend: ResamplerBackend,
+    pub profile: ResamplerProfile,
+}
+
+/// Roc's resampler implementations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResamplerBackend {
+    /// Roc picks: [`Builtin`](Self::Builtin) for its responsive latency
+    /// tuner (low latency targets), [`Speex`](Self::Speex) otherwise.
+    #[default]
+    Default,
+    /// Bandlimited interpolation: high precision, more CPU.
+    Builtin,
+    /// SpeexDSP: cheap, lower precision.
+    Speex,
+    /// SpeexDSP for rate conversion, dropping or repeating samples for
+    /// drift: cheapest, lowest quality.
+    SpeexDec,
+}
+
+/// Resampler quality; each backend interprets it its own way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResamplerProfile {
+    /// Roc's default, currently [`Medium`](Self::Medium).
+    #[default]
+    Default,
+    High,
+    Medium,
+    Low,
+}
+
+impl Resampler {
+    fn raw(self) -> (sys::roc_resampler_backend, sys::roc_resampler_profile) {
+        let backend = match self.backend {
+            ResamplerBackend::Default => sys::ROC_RESAMPLER_BACKEND_DEFAULT,
+            ResamplerBackend::Builtin => sys::ROC_RESAMPLER_BACKEND_BUILTIN,
+            ResamplerBackend::Speex => sys::ROC_RESAMPLER_BACKEND_SPEEX,
+            ResamplerBackend::SpeexDec => sys::ROC_RESAMPLER_BACKEND_SPEEXDEC,
+        };
+        let profile = match self.profile {
+            ResamplerProfile::Default => sys::ROC_RESAMPLER_PROFILE_DEFAULT,
+            ResamplerProfile::High => sys::ROC_RESAMPLER_PROFILE_HIGH,
+            ResamplerProfile::Medium => sys::ROC_RESAMPLER_PROFILE_MEDIUM,
+            ResamplerProfile::Low => sys::ROC_RESAMPLER_PROFILE_LOW,
+        };
+        (backend, profile)
+    }
+}
 
 /// Forward error correction. Encoder and decoder must agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +377,28 @@ impl Context {
             "roc_context_open",
         )?;
         let raw = NonNull::new(raw).ok_or(Error::Call("roc_context_open"))?;
-        Ok(Self(Arc::new(ContextInner { raw, max_packet })))
+        // Owned from here, so a failed registration closes it.
+        let context = Self(Arc::new(ContextInner { raw, max_packet }));
+        for (pt, channels) in [
+            (PCM48K_STEREO_PT, Channels::Stereo),
+            (PCM48K_MONO_PT, Channels::Mono),
+        ] {
+            // Float is the only format libroc 0.4 takes; packets carry
+            // 16-bit samples regardless (see the crate docs).
+            let encoding = Format {
+                rate: Wire::Pcm48k.rate(),
+                channels,
+            }
+            .encoding();
+            // SAFETY: the context is open; libroc copies the encoding.
+            check(
+                unsafe {
+                    sys::roc_context_register_encoding(raw.as_ptr(), i32::from(pt), &encoding)
+                },
+                "roc_context_register_encoding",
+            )?;
+        }
+        Ok(context)
     }
 
     /// The largest packet this context handles.
@@ -290,6 +411,8 @@ impl Context {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncoderConfig {
     pub frame: Format,
+    /// How samples travel. [`Wire::Pcm48k`] needs 48 kHz frames.
+    pub wire: Wire,
     /// Audio per packet. Every packet must fit the context's maximum.
     pub packet_length: Duration,
     /// Enable libroc's sender-side packet interleaver (`packet_interleaving`).
@@ -303,6 +426,9 @@ pub struct EncoderConfig {
     pub packet_interleaving: bool,
     pub fec: Fec,
     pub clock: Clock,
+    /// Converts frames to [`Wire::Pcm44k1`]'s rate; unused with
+    /// [`Wire::Pcm48k`], which needs no conversion.
+    pub resampler: Resampler,
 }
 
 /// Bytes a packet carries besides its samples, rounded up: the RTP header
@@ -317,7 +443,7 @@ impl EncoderConfig {
     /// that don't fit.
     pub fn max_packet_size(&self) -> usize {
         let samples =
-            (u128::from(WIRE_RATE) * self.packet_length.as_nanos()).div_ceil(1_000_000_000);
+            (u128::from(self.wire.rate()) * self.packet_length.as_nanos()).div_ceil(1_000_000_000);
         let samples = usize::try_from(samples).unwrap_or(usize::MAX);
         samples
             .saturating_mul(self.frame.channels.count() * 2)
@@ -344,6 +470,9 @@ impl Encoder {
         if config.packet_length.is_zero() {
             return Err(Error::Config("packet_length must be positive"));
         }
+        if config.wire == Wire::Pcm48k && config.frame.rate != Wire::Pcm48k.rate() {
+            return Err(Error::Config("the 48 kHz wire needs 48 kHz frames"));
+        }
         if config.max_packet_size() > context.max_packet() {
             return Err(Error::Config(
                 "packet_length is too long for the context's maximum packet",
@@ -354,13 +483,14 @@ impl Encoder {
         // "default" for every field (documented in config.h).
         let mut raw_config: sys::roc_sender_config = unsafe { std::mem::zeroed() };
         raw_config.frame_encoding = config.frame.encoding();
-        raw_config.packet_encoding = config.frame.channels.packet_encoding();
+        raw_config.packet_encoding = config.wire.packet_encoding(config.frame.channels);
         raw_config.packet_length = nanos(config.packet_length);
         raw_config.packet_interleaving = u32::from(config.packet_interleaving);
         raw_config.fec_encoding = config.fec.encoding();
         raw_config.fec_block_source_packets = source;
         raw_config.fec_block_repair_packets = repair;
         raw_config.clock_source = config.clock.source();
+        (raw_config.resampler_backend, raw_config.resampler_profile) = config.resampler.raw();
 
         let mut raw = ptr::null_mut();
         // SAFETY: the context is open (we hold a reference); raw_config is
@@ -474,6 +604,9 @@ pub struct DecoderConfig {
     pub clock: Clock,
     /// Latency the decoder's tuner aims for. `None` picks Roc's default.
     pub target_latency: Option<Duration>,
+    /// Converts packets to the frame rate (for [`Wire::Pcm44k1`]) and
+    /// compensates for clock drift between the two ends (always).
+    pub resampler: Resampler,
 }
 
 /// Turns packets back into audio frames.
@@ -499,6 +632,7 @@ impl Decoder {
         raw_config.frame_encoding = config.frame.encoding();
         raw_config.clock_source = config.clock.source();
         raw_config.target_latency = config.target_latency.map_or(0, nanos);
+        (raw_config.resampler_backend, raw_config.resampler_profile) = config.resampler.raw();
 
         let mut raw = ptr::null_mut();
         // SAFETY: the context is open (we hold a reference); raw_config is
@@ -668,16 +802,19 @@ mod tests {
         (
             EncoderConfig {
                 frame,
+                wire: Wire::Pcm44k1,
                 packet_length: Duration::from_millis(5),
                 packet_interleaving: false,
                 fec,
                 clock: Clock::External,
+                resampler: Resampler::default(),
             },
             DecoderConfig {
                 frame,
                 fec,
                 clock: Clock::External,
                 target_latency: Some(latency),
+                resampler: Resampler::default(),
             },
         )
     }
@@ -815,6 +952,9 @@ mod tests {
         let (mut config, _) = configs(Fec::Disabled, Duration::from_millis(40));
         // 5ms of 44.1 kHz stereo is 221 frames, 884 bytes: fits.
         assert!(config.max_packet_size() <= MAX_PACKET);
+        // 5ms at 48 kHz is 240 frames, 960 bytes: fits too.
+        config.wire = Wire::Pcm48k;
+        assert!(config.max_packet_size() <= MAX_PACKET);
         // 20ms is 3528 bytes. libroc would accept it and drop every packet.
         config.packet_length = Duration::from_millis(20);
         assert!(matches!(
@@ -907,6 +1047,309 @@ mod tests {
                 0,
                 "RS({source}, {repair}) at {latency_ms}ms failed to repair loss"
             );
+        }
+    }
+
+    fn fft(re: &mut [f64], im: &mut [f64]) {
+        let n = re.len();
+        let mut j = 0;
+        for i in 1..n {
+            let mut bit = n >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+        }
+        let mut len = 2;
+        while len <= n {
+            let ang = -std::f64::consts::TAU / len as f64;
+            for start in (0..n).step_by(len) {
+                for k in 0..len / 2 {
+                    let (s, c) = (ang * k as f64).sin_cos();
+                    let (a, b) = (start + k, start + k + len / 2);
+                    let tr = re[b] * c - im[b] * s;
+                    let ti = re[b] * s + im[b] * c;
+                    re[b] = re[a] - tr;
+                    im[b] = im[a] - ti;
+                    re[a] += tr;
+                    im[a] += ti;
+                }
+            }
+            len <<= 1;
+        }
+    }
+
+    /// THD+N-style signal-to-noise ratio (dB) of the left channel: energy
+    /// within 50 Hz of `freq` against everything else from 20 Hz to
+    /// 20 kHz, over Blackman-Harris windowed 8192-point blocks.
+    fn snr(samples: &[f32], freq: f64) -> f64 {
+        const N: usize = 8192;
+        let ch: Vec<f64> = samples.iter().step_by(2).map(|&s| f64::from(s)).collect();
+        let (mut signal, mut noise) = (0.0, 0.0);
+        for block in ch.as_chunks::<N>().0 {
+            let mut re: Vec<f64> = block
+                .iter()
+                .enumerate()
+                .map(|(i, &y)| {
+                    let x = std::f64::consts::TAU * i as f64 / N as f64;
+                    let w = 0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos()
+                        - 0.01168 * (3.0 * x).cos();
+                    y * w
+                })
+                .collect();
+            let mut im = vec![0.0; N];
+            fft(&mut re, &mut im);
+            for k in 1..N / 2 {
+                let f = k as f64 * f64::from(RATE) / N as f64;
+                let p = re[k] * re[k] + im[k] * im[k];
+                if (f - freq).abs() <= 50.0 {
+                    signal += p;
+                } else if (20.0..=20_000.0).contains(&f) {
+                    noise += p;
+                }
+            }
+        }
+        10.0 * (signal / noise).log10()
+    }
+
+    /// The loudest transient in the left channel: the worst 20ms
+    /// window's residual (dB relative to a 0.5-amplitude tone) after
+    /// fitting a sine within 0.1% of `freq`, and where it is (seconds into
+    /// `samples`). A steady tone stays near the SNR; a click or jump
+    /// stands out.
+    fn worst_transient(samples: &[f32], freq: f64) -> (f64, f64) {
+        let ch: Vec<f64> = samples.iter().step_by(2).map(|&s| f64::from(s)).collect();
+        let window = RATE as usize / 50;
+        let mut worst = (f64::NEG_INFINITY, 0.0);
+        for (n, y) in ch.chunks_exact(window).enumerate() {
+            let mut best = f64::MAX;
+            for step in 0..=20 {
+                let w = std::f64::consts::TAU * freq * (0.999 + 0.0001 * f64::from(step))
+                    / f64::from(RATE);
+                let (mut ss, mut cc, mut sc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for (i, &v) in y.iter().enumerate() {
+                    let (s, c) = (w * i as f64).sin_cos();
+                    ss += s * s;
+                    cc += c * c;
+                    sc += s * c;
+                    ys += v * s;
+                    yc += v * c;
+                }
+                let det = ss * cc - sc * sc;
+                let a = (ys * cc - yc * sc) / det;
+                let b = (yc * ss - ys * sc) / det;
+                let residual: f64 = y
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        let (s, c) = (w * i as f64).sin_cos();
+                        (v - a * s - b * c).powi(2)
+                    })
+                    .sum();
+                best = best.min(residual / window as f64);
+            }
+            let db = 10.0 * (best / 0.125).log10();
+            if db > worst.0 {
+                worst = (db, n as f64 / 50.0);
+            }
+        }
+        worst
+    }
+
+    /// Streams `seconds` of a 0.5-amplitude tone at `freq` (both
+    /// channels) through `wire` with no loss, the sender's clock `ppm`
+    /// off the receiver's, and returns the decoded audio after the first
+    /// `skip` seconds (the decoder plays silence until its latency target
+    /// fills).
+    fn stream_tone(
+        wire: Wire,
+        resampler: Resampler,
+        latency: Duration,
+        ppm: f64,
+        freq: f64,
+        (skip, seconds): (usize, usize),
+    ) -> Vec<f32> {
+        let frame = Format {
+            rate: RATE,
+            channels: Channels::Stereo,
+        };
+        let context = Context::new(MAX_PACKET).unwrap();
+        let encoder = Encoder::new(
+            &context,
+            &EncoderConfig {
+                frame,
+                wire,
+                packet_length: Duration::from_millis(5),
+                packet_interleaving: false,
+                fec: Fec::Disabled,
+                clock: Clock::External,
+                resampler,
+            },
+        )
+        .unwrap();
+        let decoder = Decoder::new(
+            &context,
+            &DecoderConfig {
+                frame,
+                fec: Fec::Disabled,
+                clock: Clock::External,
+                target_latency: Some(latency),
+                resampler,
+            },
+        )
+        .unwrap();
+        let mut buf = vec![0u8; MAX_PACKET];
+        let mut out = vec![0f32; 960];
+        let mut decoded = Vec::new();
+        let (mut pushed, mut owed) = (0usize, 0f64);
+        for chunk in 0..seconds * 100 {
+            owed += 480.0 * (1.0 + ppm / 1e6);
+            let n = owed as usize;
+            owed -= n as f64;
+            let input: Vec<f32> = (pushed..pushed + n)
+                .flat_map(|i| {
+                    let t = i as f64 / f64::from(RATE);
+                    let v = (0.5 * (std::f64::consts::TAU * freq * t).sin()) as f32;
+                    [v, v]
+                })
+                .collect();
+            pushed += n;
+            encoder.push_frame(&input).unwrap();
+            for &iface in encoder.interfaces() {
+                while let Some(p) = encoder.pop_packet(iface, &mut buf).unwrap() {
+                    decoder.push_packet(iface, p).unwrap();
+                }
+            }
+            decoder.pop_frame(&mut out).unwrap();
+            while let Some(p) = decoder.pop_feedback(&mut buf).unwrap() {
+                encoder.push_feedback(p).unwrap();
+            }
+            if chunk >= skip * 100 {
+                decoded.extend_from_slice(&out);
+            }
+        }
+        decoded
+    }
+
+    const SPEEX: Resampler = Resampler {
+        backend: ResamplerBackend::Speex,
+        profile: ResamplerProfile::Medium,
+    };
+
+    #[test]
+    fn speex_keeps_a_low_latency_stream_clean() {
+        // At a 20ms target Roc's default resampler (its builtin one, for
+        // the responsive latency tuner) measures about 50 dB here.
+        let out = stream_tone(
+            Wire::Pcm44k1,
+            SPEEX,
+            Duration::from_millis(20),
+            100.0,
+            1000.0,
+            (5, 15),
+        );
+        assert_eq!(gaps(&out), 0);
+        let snr = snr(&out, 1000.0);
+        assert!(snr > 75.0, "SNR {snr:.1} dB");
+    }
+
+    #[test]
+    fn pcm48k_packets_are_big_endian_l16() {
+        let context = Context::new(MAX_PACKET).unwrap();
+        let (mut config, _) = configs(Fec::Disabled, Duration::from_millis(40));
+        config.wire = Wire::Pcm48k;
+        let encoder = Encoder::new(&context, &config).unwrap();
+        let input: Vec<f32> = (0..480).flat_map(|i| [i as f32 / 480.0, -0.25]).collect();
+        encoder.push_frame(&input).unwrap();
+        let mut buf = vec![0u8; MAX_PACKET];
+        let packet = encoder
+            .pop_packet(Interface::Source, &mut buf)
+            .unwrap()
+            .unwrap();
+        // The RTP header, then 240 stereo frames of big-endian i16.
+        assert_eq!(packet[1] & 0x7f, PCM48K_STEREO_PT);
+        assert_eq!(packet.len(), 12 + 240 * 4);
+        assert!(packet.len() <= config.max_packet_size());
+        let samples: Vec<f32> = packet[12..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| f32::from(i16::from_be_bytes(b)) / 32768.0)
+            .collect();
+        for (got, want) in samples.iter().zip(&input) {
+            assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn decoder_plays_either_wire() {
+        for wire in [Wire::Pcm44k1, Wire::Pcm48k] {
+            let out = stream_tone(wire, SPEEX, Duration::from_millis(40), 0.0, 440.0, (2, 6));
+            assert_eq!(gaps(&out), 0, "{wire:?}");
+            assert!((frequency(&out, 0) - 440.0).abs() < 5.0, "{wire:?}");
+        }
+    }
+
+    #[test]
+    fn pcm48k_wire_needs_48khz_frames() {
+        let context = Context::new(MAX_PACKET).unwrap();
+        let (mut config, _) = configs(Fec::Disabled, Duration::from_millis(40));
+        config.wire = Wire::Pcm48k;
+        config.frame.rate = 44_100;
+        assert!(matches!(
+            Encoder::new(&context, &config),
+            Err(Error::Config(_))
+        ));
+    }
+
+    /// Prints, per wire and resampler, a minute of 1 kHz and 12 kHz tones'
+    /// SNR, loudest transient, and Roc's CPU time, with the sender's clock
+    /// 300 ppm fast. `LAT` sets the latency target in milliseconds
+    /// (default 200). The findings are in `streams.rs` in niox-audio.
+    #[test]
+    #[ignore = "measurement; run with --release -- --ignored --nocapture"]
+    fn measure_quality() {
+        use ResamplerBackend as B;
+        use ResamplerProfile as P;
+        let latency =
+            Duration::from_millis(std::env::var("LAT").map_or(200, |v| v.parse().unwrap()));
+        for wire in [Wire::Pcm44k1, Wire::Pcm48k] {
+            for (backend, profile) in [
+                (B::Default, P::Default),
+                (B::Speex, P::Medium),
+                (B::Speex, P::High),
+                (B::Builtin, P::Medium),
+                (B::Builtin, P::High),
+            ] {
+                for freq in [1000.0, 12_000.0] {
+                    let start = std::time::Instant::now();
+                    let out = stream_tone(
+                        wire,
+                        Resampler { backend, profile },
+                        latency,
+                        300.0,
+                        freq,
+                        (1, 61),
+                    );
+                    let cpu = start.elapsed().as_secs_f64() / 6.1;
+                    // The SNR skips the tuner's first 10 seconds.
+                    let (transient, at) = worst_transient(&out, freq);
+                    println!(
+                        "{wire:?} {backend:?} {profile:?} {freq} Hz: SNR {:.1} dB, \
+                         worst transient {transient:.1} dB at {:.1}s, {} gaps, \
+                         {:.0} ms CPU per 10 s",
+                        snr(&out[RATE as usize * 18..], freq),
+                        at + 1.0,
+                        gaps(&out),
+                        cpu * 1000.0,
+                    );
+                }
+            }
         }
     }
 }

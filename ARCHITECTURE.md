@@ -454,12 +454,24 @@ user session.
     ordering or retransmission of its own; Roc's RTP sequence numbers,
     jitter buffer, and FEC deal with loss and reordering.
   - *Format.* Frames are 32-bit float at any rate; on the wire Roc uses
-    its built-in 16-bit PCM at 44.1 kHz and converts both ways. A packet
-    must fit one datagram (1246 bytes after the channel byte), which
-    caps a stereo packet at about 6.7ms of audio; the default is 5ms
-    (902-byte packets). libroc silently drops packets bigger than its
-    context's maximum, so an encoder whose packets could exceed it is
-    refused up front.
+    its built-in 16-bit PCM at 44.1 kHz and converts both ways. Both
+    ends' resamplers are pinned to SpeexDSP at medium quality: through
+    the round trip, under 300 ppm of clock drift, it measured 85–88 dB
+    SNR on a 1 kHz tone and 67–81 dB on 12 kHz at latency targets from
+    20ms to 200ms, where Roc's own pick for low targets (its builtin
+    resampler) measured about 50 dB and the high profile bought 0–4 dB
+    for four times the CPU. A 48 kHz wire, registered by `niox-roc` under
+    payload types of its own (`roc_context_register_encoding`; libroc
+    0.4 carries it as big-endian 16-bit PCM too), would skip the 44.1 kHz
+    round trip and halve Roc's CPU, and decoders accept it, but senders
+    don't use it: the decoder resamples anyway to follow clock drift,
+    and Speex at a ratio near 1:1 glitches whenever the latency tuner
+    moves it (a transient about 30 dB under the signal a few seconds into
+    every stream and now and then after). A packet must fit one datagram
+    (1246 bytes after the channel byte), which caps a stereo packet at
+    about 6.7ms of audio; the default is 5ms (902-byte packets). libroc
+    silently drops packets bigger than its context's maximum, so an
+    encoder whose packets could exceed it is refused up front.
   - *FEC, pacing, and latency.* Reed-Solomon FEC (`RS8M`) sized to the
     configured latency target: `RS8M(18, 10)` at the default 200ms target
     (90ms block, 55.6% redundancy), scaling down through `(12, 8)`,
