@@ -1755,12 +1755,12 @@ mod tests {
         );
         client_streams.set_plan(Plan {
             send_to: vec!["host".into()],
-            latency: Duration::from_millis(40),
+            latency: Duration::from_millis(50),
             ..Plan::default()
         });
         host_streams.set_plan(Plan {
             receive_from: vec!["client".into()],
-            latency: Duration::from_millis(40),
+            latency: Duration::from_millis(50),
             ..Plan::default()
         });
 

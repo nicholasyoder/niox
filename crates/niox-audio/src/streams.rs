@@ -33,11 +33,12 @@ const PACKET_LENGTH: Duration = Duration::from_millis(5);
 
 /// Every stream's resampler: SpeexDSP at medium quality, on both ends.
 /// Through the 44.1 kHz wire and back, under 300 ppm of clock drift, it
-/// measured 85–88 dB SNR (THD+N) on a 1 kHz tone and 67–81 dB on 12 kHz
-/// at latency targets from 20ms to 200ms, with no transients. For low
-/// targets (20ms) Roc's default is its builtin resampler, which measured
-/// about 50 dB, so the backend is pinned. The high profile bought 0–4 dB for
-/// four times the CPU. (`niox-roc`'s `measure_quality` test; it also
+/// measured 88 dB SNR (THD+N) on a 1 kHz tone and 78–81 dB on 12 kHz at
+/// latency targets from 50ms to 200ms, with no transients. That's Roc's
+/// default at those targets; it's pinned because for lower ones Roc picks
+/// its builtin resampler, which measured about 50 dB, and a change in where
+/// Roc draws that line shouldn't swap it in. The high profile bought 0–4 dB
+/// for four times the CPU. (`niox-roc`'s `measure_quality` test; it also
 /// shows why the 48 kHz wire isn't used.)
 const RESAMPLER: Resampler = Resampler {
     backend: ResamplerBackend::Speex,
@@ -741,12 +742,12 @@ mod tests {
         );
         client.set_plan(Plan {
             send_to: vec!["host".into()],
-            latency: Duration::from_millis(40),
+            latency: Duration::from_millis(50),
             ..Plan::default()
         });
         host.set_plan(Plan {
             receive_from: vec!["client".into()],
-            latency: Duration::from_millis(40),
+            latency: Duration::from_millis(50),
             ..Plan::default()
         });
         // Feedback from the host goes straight back to the client.
@@ -1035,7 +1036,7 @@ mod tests {
             .unwrap();
             streams.set_plan(Plan {
                 send_to: vec!["host".into()],
-                latency: Duration::from_millis(40),
+                latency: Duration::from_millis(50),
                 ..Plan::default()
             });
             streams
@@ -1045,7 +1046,7 @@ mod tests {
         let mut plan = Plan {
             receive_from: vec!["a".into(), "b".into()],
             muted: vec!["b".into()],
-            latency: Duration::from_millis(40),
+            latency: Duration::from_millis(50),
             ..Plan::default()
         };
         host.set_plan(plan.clone());

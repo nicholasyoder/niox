@@ -276,7 +276,7 @@ mod tests {
     fn pair(fec: Fec) -> (Sender, Receiver) {
         let context = context().unwrap();
         let sender = Sender::new(&context, &streams::encoder_config(fec)).unwrap();
-        let mut decoder = streams::decoder_config(Duration::from_millis(40));
+        let mut decoder = streams::decoder_config(Duration::from_millis(50));
         decoder.fec = fec;
         let receiver = Receiver::new(&context, &decoder).unwrap();
         (sender, receiver)

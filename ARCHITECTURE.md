@@ -455,12 +455,12 @@ user session.
     jitter buffer, and FEC deal with loss and reordering.
   - *Format.* Frames are 32-bit float at any rate; on the wire Roc uses
     its built-in 16-bit PCM at 44.1 kHz and converts both ways. Both
-    ends' resamplers are pinned to SpeexDSP at medium quality: through
-    the round trip, under 300 ppm of clock drift, it measured 85–88 dB
-    SNR on a 1 kHz tone and 67–81 dB on 12 kHz at latency targets from
-    20ms to 200ms, where Roc's own pick for low targets (its builtin
-    resampler) measured about 50 dB and the high profile bought 0–4 dB
-    for four times the CPU. A 48 kHz wire, registered by `niox-roc` under
+    ends' resamplers are SpeexDSP at medium quality: through the round
+    trip, under 300 ppm of clock drift, it measured 88 dB SNR on a 1 kHz
+    tone and 78–81 dB on 12 kHz at latency targets from 50ms to 200ms.
+    That's Roc's own default at those targets, but it's pinned: for
+    lower ones Roc picks its builtin resampler, which measured about
+    50 dB. The high profile bought 0–4 dB for four times the CPU. A 48 kHz wire, registered by `niox-roc` under
     payload types of its own (`roc_context_register_encoding`; libroc
     0.4 carries it as big-endian 16-bit PCM too), would skip the 44.1 kHz
     round trip and halve Roc's CPU, and decoders accept it, but senders
@@ -475,8 +475,9 @@ user session.
   - *FEC, pacing, and latency.* Reed-Solomon FEC (`RS8M`) sized to the
     configured latency target: `RS8M(18, 10)` at the default 200ms target
     (90ms block, 55.6% redundancy), scaling down through `(12, 8)`,
-    `(8, 5)`, `(6, 3)`, and `(4, 2)` for lower latency targets so repair
-    packets always finish with headroom inside the budget (Roc's receiver
+    `(8, 5)`, and `(6, 3)` for lower latency targets (down to the
+    config's 50ms minimum) so repair packets always finish with headroom
+    inside the budget (Roc's receiver
     auto-detects block dimensions from the FECFRAME headers, keeping this
     wire-compatible with older hosts). Outgoing packets pass through a
     per-peer pacer on the audio worker thread: source packets from

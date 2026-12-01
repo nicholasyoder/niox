@@ -1010,7 +1010,7 @@ mod tests {
     #[test]
     fn default_decoder_decodes_custom_rs8m_block_sizes() {
         let context = Context::new(MAX_PACKET).unwrap();
-        for (source, repair, latency_ms) in [(12, 8, 150), (8, 5, 100), (6, 3, 60), (4, 2, 40)] {
+        for (source, repair, latency_ms) in [(12, 8, 150), (8, 5, 100), (6, 3, 50)] {
             let fec = Fec::Rs8m { source, repair };
             let (enc_config, mut dec_config) = configs(fec, Duration::from_millis(latency_ms));
             // Receiver keeps default (0, 0) RS8M config, as an older host does.
@@ -1243,12 +1243,12 @@ mod tests {
 
     #[test]
     fn speex_keeps_a_low_latency_stream_clean() {
-        // At a 20ms target Roc's default resampler (its builtin one, for
-        // the responsive latency tuner) measures about 50 dB here.
+        // niox's lowest target. Roc's builtin resampler, its default for
+        // lower ones, measures about 50 dB here.
         let out = stream_tone(
             Wire::Pcm44k1,
             SPEEX,
-            Duration::from_millis(20),
+            Duration::from_millis(50),
             100.0,
             1000.0,
             (5, 15),

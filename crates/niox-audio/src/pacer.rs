@@ -64,8 +64,7 @@ pub(crate) struct PacerConfig {
     /// separating a block's repairs from its own source tail so boundary-
     /// straddling bursts hit fewer packets of the same block.
     pub repair_start_delay: Duration,
-    /// Spacing between consecutive repair packets within a block. Zero
-    /// disables repair pacing.
+    /// Spacing between consecutive repair packets within a block.
     pub repair_step: Duration,
     /// Maximum time a repair packet may be delayed past `now`.
     pub max_repair_delay: Duration,
@@ -88,34 +87,28 @@ pub(crate) fn fec_profile(latency: Duration) -> FecProfile {
     } else {
         latency
     };
-    let (source, repair, repair_start_delay, repair_step, source_cap_ms): (
-        u32,
-        u32,
-        Duration,
-        Duration,
-        u64,
-    ) = if latency >= Duration::from_millis(180) {
-        // Default 200 ms tier: 90 ms block + 15 ms separation + 45 ms repair
-        // spread = 145 ms last-repair arrival (55 ms headroom at 200 ms),
-        // 45–50 ms burst recovery across all block phases.
-        (18, 10, Duration::from_millis(15), PACKET_STEP, 40)
-    } else if latency >= Duration::from_millis(130) {
-        // 130–179 ms tier: 60 ms block + 15 ms separation + 35 ms repair
-        // spread = 105 ms last-repair arrival (45 ms headroom at 150 ms).
-        (12, 8, Duration::from_millis(15), PACKET_STEP, 30)
-    } else if latency >= Duration::from_millis(80) {
-        // 80–129 ms tier: 40 ms block + 10 ms separation + 20 ms repair
-        // spread = 65 ms last-repair arrival (35 ms headroom at 100 ms).
-        (8, 5, Duration::from_millis(10), PACKET_STEP, 25)
-    } else if latency >= Duration::from_millis(50) {
-        // 50–79 ms tier: 30 ms block + 10 ms separation + 10 ms repair
-        // spread = 45 ms last-repair arrival (15 ms headroom at 60 ms).
-        (6, 3, Duration::from_millis(10), PACKET_STEP, 15)
-    } else {
-        // Sub-50 ms tier: 20 ms block, unpaced repairs so FEC still finishes
-        // inside a tight budget.
-        (4, 2, Duration::ZERO, Duration::ZERO, 10)
-    };
+    // Repairs are paced one packet length apart in every tier.
+    let repair_step = PACKET_STEP;
+    let (source, repair, repair_start_delay, source_cap_ms): (u32, u32, Duration, u64) =
+        if latency >= Duration::from_millis(180) {
+            // Default 200 ms tier: 90 ms block + 15 ms separation + 45 ms
+            // repair spread = 145 ms last-repair arrival (55 ms headroom at
+            // 200 ms), 45–50 ms burst recovery across all block phases.
+            (18, 10, Duration::from_millis(15), 40)
+        } else if latency >= Duration::from_millis(130) {
+            // 130–179 ms tier: 60 ms block + 15 ms separation + 35 ms repair
+            // spread = 105 ms last-repair arrival (45 ms headroom at 150 ms).
+            (12, 8, Duration::from_millis(15), 30)
+        } else if latency >= Duration::from_millis(80) {
+            // 80–129 ms tier: 40 ms block + 10 ms separation + 20 ms repair
+            // spread = 65 ms last-repair arrival (35 ms headroom at 100 ms).
+            (8, 5, Duration::from_millis(10), 25)
+        } else {
+            // Lowest tier, down to the config's 50 ms minimum: 30 ms block +
+            // 10 ms separation + 10 ms repair spread = 45 ms last-repair
+            // arrival (5 ms headroom at 50 ms, 15 ms at 60 ms).
+            (6, 3, Duration::from_millis(10), 15)
+        };
     let max_source_delay = Duration::from_millis(source_cap_ms).min(latency / 4);
     let repair_spread =
         repair_start_delay.saturating_add(repair_step.saturating_mul(repair.saturating_sub(1)));
@@ -317,15 +310,14 @@ mod tests {
                 repair: 3
             }
         );
-        let tiny = fec_profile(Duration::from_millis(40));
+        // The config's 50 ms minimum gets the lowest tier.
         assert_eq!(
-            tiny.fec,
+            fec_profile(Duration::from_millis(50)).fec,
             Fec::Rs8m {
-                source: 4,
-                repair: 2
+                source: 6,
+                repair: 3
             }
         );
-        assert_eq!(tiny.pacer.repair_step, Duration::ZERO);
     }
 
     #[test]
