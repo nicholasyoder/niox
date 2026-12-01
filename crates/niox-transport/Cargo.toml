@@ -13,13 +13,13 @@ workspace = true
 
 [dependencies]
 # Keyed BLAKE2s for the handshake init MAC (already in the tree via snow).
-blake2 = { version = "0.10.6", default-features = false }
+blake2 = { version = "0.11.0", default-features = false }
 # The getrandom snow uses.
-getrandom = "0.3.4"
+getrandom = "0.4.3"
 niox-config.workspace = true
 # Only the primitives KK_25519_ChaChaPoly_BLAKE2s needs. snow's "std" feature
 # is left off: it unconditionally pulls in ring, and nothing here needs it.
-snow = { version = "0.10.0", default-features = false, features = [
+snow = { version = "0.10.2", default-features = false, features = [
     "use-blake2",
     "use-chacha20poly1305",
     "use-curve25519",

@@ -14,17 +14,17 @@ workspace = true
 [dependencies]
 base64 = "0.23.1"
 # Hashing the file into an edit revision; snow's BLAKE2, already in the tree.
-blake2 = { version = "0.10.6", default-features = false }
-# getrandom and x25519-dalek (curve25519-dalek 4) are the versions snow
+blake2 = { version = "0.11.0", default-features = false }
+# getrandom and x25519-dalek (curve25519-dalek 5) are the versions snow
 # uses, so nioxd links one of each.
-getrandom = { version = "0.3.4", features = ["std"] }
+getrandom = { version = "0.4.3", features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.2.3"
 # Edits keep the file's comments and layout. The toml_parser and
 # toml_writer it uses are the ones toml already does.
 toml_edit = "0.25.21"
-x25519-dalek = { version = "2.0.1", features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "zeroize"] }
 
 [dev-dependencies]
 base64 = "0.23.1"
