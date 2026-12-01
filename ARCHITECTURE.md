@@ -877,7 +877,7 @@ once it has a design.
   [audio]               # applied by niox-session; all optional
   enabled = true
   mode = "always-mix"   # or "follow-focus": a host plays only the focused client
-  latency_ms = 200      # a host's latency target for its clients' audio (10-2000)
+  latency_ms = 200      # a host's latency target for its clients' audio (50-2000)
 
   [clipboard]           # applied by niox-session; all optional
   enabled = true

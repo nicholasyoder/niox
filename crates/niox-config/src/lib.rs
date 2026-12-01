@@ -43,8 +43,11 @@ pub const DEFAULT_HOTKEY: Hotkey = Hotkey {
 /// FEC block (90ms at 5ms packets) with room for jitter.
 pub const DEFAULT_AUDIO_LATENCY: Duration = Duration::from_millis(200);
 
-/// The audio latency targets the config accepts, in milliseconds.
-pub const AUDIO_LATENCY_MS: std::ops::RangeInclusive<u64> = 10..=2000;
+/// The audio latency targets the config accepts, in milliseconds. Below
+/// about 50, a client's PipeWire capture quantum (~21ms), the 5ms packets,
+/// and network jitter leave the receiver no margin: on the test VMs a
+/// 30ms target underran constantly.
+pub const AUDIO_LATENCY_MS: std::ops::RangeInclusive<u64> = 50..=2000;
 
 /// Longest peer name, in bytes: the audio channel addresses a peer by
 /// its name, after a one-byte length (see `niox_ipc::audio`).

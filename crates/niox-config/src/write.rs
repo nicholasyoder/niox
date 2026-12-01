@@ -47,7 +47,7 @@ enabled = true
 # one with keyboard/mouse focus.
 mode = "always-mix"
 # How far behind a client the host plays its audio, in milliseconds
-# (10-2000). Below about 100, error correction can't help.
+# (50-2000). Below about 100, error correction can't help.
 latency_ms = 200
 
 # One [[peer]] table per machine this one talks to. `role` is the peer's

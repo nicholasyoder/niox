@@ -520,14 +520,14 @@ fn validates_audio() {
         "audio.mode",
         "unknown mode \"mix\"",
     );
-    for ms in [0, 9, 2001] {
+    for ms in [0, 10, 49, 2001] {
         assert_invalid(
             &config_text(&format!("[audio]\nlatency_ms = {ms}\n")),
             "audio.latency_ms",
             "out of range",
         );
     }
-    for ms in [10, 2000] {
+    for ms in [50, 2000] {
         assert!(audio(&format!("latency_ms = {ms}")).is_ok());
     }
     assert_syntax(&config_text("[audio]\nenabled = 1\n"), "enabled");
