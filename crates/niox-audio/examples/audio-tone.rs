@@ -99,6 +99,9 @@ enum Command {
         /// Audio per packet, in milliseconds.
         #[arg(long, default_value_t = 5)]
         packet_ms: u64,
+        /// Enable Roc's sender-side packet interleaver.
+        #[arg(long)]
+        interleaving: bool,
     },
     /// Receive a peer's stream and report on it.
     Receive {
@@ -140,12 +143,14 @@ fn main() -> anyhow::Result<()> {
             peer,
             freq,
             packet_ms,
+            interleaving,
         } => {
             let sender = Arc::new(Sender::new(
                 &context,
                 &EncoderConfig {
                     frame: format,
                     packet_length: Duration::from_millis(packet_ms),
+                    packet_interleaving: interleaving,
                     fec: args.fec.fec(),
                     clock: Clock::Internal,
                 },

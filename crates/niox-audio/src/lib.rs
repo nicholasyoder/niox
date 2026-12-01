@@ -44,6 +44,7 @@
 
 mod diag;
 mod engine;
+mod pacer;
 mod ring;
 mod streams;
 
@@ -283,6 +284,7 @@ mod tests {
             &EncoderConfig {
                 frame,
                 packet_length: Duration::from_millis(5),
+                packet_interleaving: false,
                 fec,
                 clock: Clock::External,
             },

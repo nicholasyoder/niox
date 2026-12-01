@@ -7,6 +7,7 @@
 //! takes `&self`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use niox_roc::{Channels, Clock, Context, DecoderConfig, EncoderConfig, Fec, Form
 use tracing::{debug, info, warn};
 
 use crate::diag::RateLimit;
+use crate::pacer::{FecProfile, Pacer, fec_profile};
 use crate::{Channel, Receiver, Sender};
 
 /// Every stream's frame format: what the sink captures and players play.
@@ -128,11 +130,38 @@ impl Diagnostics {
     }
 }
 
+/// One sending stream to a host: the Roc encoder and its outgoing packet pacer.
+struct SendStream {
+    sender: Sender,
+    pacer: Mutex<Pacer>,
+    has_pending: AtomicBool,
+    profile: FecProfile,
+}
+
+impl SendStream {
+    fn new(context: &Context, profile: FecProfile) -> Result<Self, crate::Error> {
+        Ok(Self {
+            sender: Sender::new(context, &encoder_config(profile.fec))?,
+            pacer: Mutex::new(Pacer::new(profile.pacer)),
+            has_pending: AtomicBool::new(false),
+            profile,
+        })
+    }
+
+    fn flush(&self, now: Instant, send: impl FnMut(&[u8])) -> bool {
+        let mut pacer = lock(&self.pacer);
+        pacer.flush(now, send);
+        let pending = pacer.has_pending();
+        self.has_pending.store(pending, Ordering::Release);
+        pending
+    }
+}
+
 pub(crate) struct Streams {
     context: Context,
     out: Out,
     plan: Mutex<Plan>,
-    senders: Mutex<HashMap<Arc<str>, Arc<Sender>>>,
+    senders: Mutex<HashMap<Arc<str>, Arc<SendStream>>>,
     /// Each host's playback delay, as it last reported it. Kept apart
     /// from the senders, which a pause replaces.
     output_delays: Mutex<HashMap<String, Duration>>,
@@ -156,11 +185,15 @@ impl std::fmt::Debug for Streams {
     }
 }
 
-fn encoder_config() -> EncoderConfig {
+fn encoder_config(fec: Fec) -> EncoderConfig {
     EncoderConfig {
         frame: FORMAT,
         packet_length: PACKET_LENGTH,
-        fec: Fec::default(),
+        // Keep libroc's within-block interleaver disabled for RS8M; `Pacer`
+        // handles cross-block repair pacing and quantum smoothing instead
+        // (see `pacer.rs`).
+        packet_interleaving: false,
+        fec,
         clock: Clock::External,
     }
 }
@@ -199,15 +232,18 @@ impl Streams {
                 _ => {}
             }
         }
+        let profile = fec_profile(plan.latency);
         {
             let mut senders = lock(&self.senders);
-            senders.retain(|peer, _| plan.send_to.iter().any(|p| p == &**peer));
+            senders.retain(|peer, stream| {
+                plan.send_to.iter().any(|p| p == &**peer) && stream.profile == profile
+            });
             lock(&self.output_delays).retain(|peer, _| plan.send_to.contains(peer));
             for peer in &plan.send_to {
                 if !senders.contains_key(peer.as_str()) {
-                    match Sender::new(&self.context, &encoder_config()) {
-                        Ok(sender) => {
-                            senders.insert(Arc::from(peer.as_str()), Arc::new(sender));
+                    match SendStream::new(&self.context, profile) {
+                        Ok(stream) => {
+                            senders.insert(Arc::from(peer.as_str()), Arc::new(stream));
                         }
                         Err(e) => warn!(peer, "can't start an audio stream: {e}"),
                     }
@@ -251,9 +287,9 @@ impl Streams {
                 }
             })
         } else if channel.to_sender() {
-            let sender = lock(&self.senders).get(peer).cloned();
-            match sender {
-                Some(sender) => sender.receive(body),
+            let stream = lock(&self.senders).get(peer).cloned();
+            match stream {
+                Some(stream) => stream.sender.receive(body),
                 None => return Delivery::Dropped,
             }
         } else {
@@ -441,7 +477,8 @@ impl Streams {
     }
 
     fn capture_frames_at(&self, samples: &[f32], gap: Option<Duration>, now: Instant) {
-        let snapshot: Vec<(Arc<str>, Arc<Sender>)> = {
+        let snapshot: Vec<(Arc<str>, Arc<SendStream>)> = {
+            let profile = fec_profile(lock(&self.plan).latency);
             let mut senders = lock(&self.senders);
             if let Some(gap) = gap {
                 let gap_ms = gap.as_millis();
@@ -449,20 +486,30 @@ impl Streams {
                     gap_ms,
                     "audio capture resumed after {gap_ms}ms gap; restarting streams"
                 );
-                for (peer, sender) in senders.iter_mut() {
-                    match Sender::new(&self.context, &encoder_config()) {
-                        Ok(fresh) => *sender = Arc::new(fresh),
+                for (peer, stream) in senders.iter_mut() {
+                    match SendStream::new(&self.context, profile) {
+                        Ok(fresh) => *stream = Arc::new(fresh),
                         Err(e) => warn!(peer = %peer, "restarting audio stream after gap: {e}"),
                     }
                 }
             }
             senders
                 .iter()
-                .map(|(peer, sender)| (Arc::clone(peer), Arc::clone(sender)))
+                .map(|(peer, stream)| (Arc::clone(peer), Arc::clone(stream)))
                 .collect()
         };
-        for (peer, sender) in &snapshot {
-            if let Err(e) = sender.push(samples, |body| (self.out)(peer, body)) {
+        for (peer, stream) in &snapshot {
+            let mut pacer = lock(&stream.pacer);
+            pacer.flush(now, |body| (self.out)(peer, body));
+            let result = stream.sender.push(samples, |body| {
+                pacer.enqueue(body, now, &mut |b| (self.out)(peer, b));
+            });
+            pacer.flush(now, |body| (self.out)(peer, body));
+            stream
+                .has_pending
+                .store(pacer.has_pending(), Ordering::Release);
+            drop(pacer);
+            if let Err(e) = result {
                 if let Some(report) = lock(&self.diag).encode_errors.record(now) {
                     if report.suppressed > 0 {
                         warn!(
@@ -485,22 +532,54 @@ impl Streams {
         }
     }
 
+    /// Emits any paced outgoing audio packets whose scheduled transmit time
+    /// has arrived. Returns `true` if any sender still has packets waiting for
+    /// a later tick. Runs on the audio worker thread.
+    pub(crate) fn flush_paced(&self) -> bool {
+        self.flush_paced_at(Instant::now())
+    }
+
+    pub(crate) fn flush_paced_at(&self, now: Instant) -> bool {
+        let snapshot: Vec<(Arc<str>, Arc<SendStream>)> = {
+            let senders = lock(&self.senders);
+            senders
+                .iter()
+                .filter(|(_, stream)| stream.has_pending.load(Ordering::Acquire))
+                .map(|(peer, stream)| (Arc::clone(peer), Arc::clone(stream)))
+                .collect()
+        };
+        let mut any_pending = false;
+        for (peer, stream) in &snapshot {
+            if stream.flush(now, |body| (self.out)(peer, body)) {
+                any_pending = true;
+            }
+        }
+        any_pending
+    }
+
+    /// Whether any sender currently has paced packets waiting to be sent.
+    pub(crate) fn has_paced(&self) -> bool {
+        lock(&self.senders)
+            .values()
+            .any(|stream| stream.has_pending.load(Ordering::Acquire))
+    }
+
     /// How long this machine's audio takes to be heard on the hosts:
     /// Roc's end-to-end latency, as the hosts' feedback last reported it,
     /// plus each host's playback delay once that's in. The longest, since
     /// a player into the niox sink has to wait for every host. `None`
     /// until Roc's latency is reported.
     pub(crate) fn send_latency(&self) -> Option<Duration> {
-        let snapshot: Vec<(Arc<str>, Arc<Sender>)> = lock(&self.senders)
+        let snapshot: Vec<(Arc<str>, Arc<SendStream>)> = lock(&self.senders)
             .iter()
-            .map(|(peer, sender)| (Arc::clone(peer), Arc::clone(sender)))
+            .map(|(peer, stream)| (Arc::clone(peer), Arc::clone(stream)))
             .collect();
         let delays = lock(&self.output_delays);
         snapshot
             .iter()
-            .filter_map(|(peer, sender)| {
+            .filter_map(|(peer, stream)| {
                 let delay = delays.get(&**peer).copied().unwrap_or_default();
-                Some(sender.latency()?.saturating_add(delay))
+                Some(stream.sender.latency()?.saturating_add(delay))
             })
             .max()
     }
@@ -1063,5 +1142,159 @@ mod tests {
         assert_eq!(host.deliver("client", &[]), Delivery::Dropped);
         assert_eq!(host.deliver("client", &[99, 1]), Delivery::Dropped);
         assert_eq!(lock(&host.diag).deliver_drops.total(), 2);
+    }
+
+    #[test]
+    fn latency_change_rebuilds_sender_fec_profile() {
+        let (client, _, _) = pair();
+        client.set_plan(Plan {
+            send_to: vec!["host".into()],
+            latency: Duration::from_millis(200),
+            ..Plan::default()
+        });
+        let first = Arc::clone(lock(&client.senders).get("host").unwrap());
+        assert_eq!(first.profile, fec_profile(Duration::from_millis(200)));
+
+        // Staying in the same FEC tier keeps the existing sender.
+        client.set_plan(Plan {
+            send_to: vec!["host".into()],
+            latency: Duration::from_millis(250),
+            ..Plan::default()
+        });
+        let same = Arc::clone(lock(&client.senders).get("host").unwrap());
+        assert!(Arc::ptr_eq(&first, &same));
+
+        // Crossing into a lower-latency FEC tier rebuilds it.
+        client.set_plan(Plan {
+            send_to: vec!["host".into()],
+            latency: Duration::from_millis(100),
+            ..Plan::default()
+        });
+        let rebuilt = Arc::clone(lock(&client.senders).get("host").unwrap());
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert_eq!(rebuilt.profile, fec_profile(Duration::from_millis(100)));
+    }
+
+    /// Runs `client -> host` through `Streams` with realistic 1024-frame
+    /// (21.33 ms) PipeWire capture quanta and 2 ms worker pacing ticks,
+    /// dropping every packet emitted during `[drop_start_ms, drop_start_ms + burst_ms)`.
+    /// Returns `(silent_1ms_gaps, max_packets_per_tick)`.
+    fn simulate_streams_burst(
+        latency: Duration,
+        drop_start_ms: u64,
+        burst_ms: u64,
+    ) -> (usize, usize) {
+        let (to_host, from_client) = mpsc::channel();
+        let to_host = Mutex::new(to_host);
+        let client = Arc::new(
+            Streams::new(Arc::new(move |_: &str, body: &[u8]| {
+                lock(&to_host).send(body.to_vec()).unwrap();
+            }))
+            .unwrap(),
+        );
+        let host_to_client = Arc::clone(&client);
+        let host = Arc::new(
+            Streams::new(Arc::new(move |_: &str, body: &[u8]| {
+                host_to_client.deliver("host", body);
+            }))
+            .unwrap(),
+        );
+        client.set_plan(Plan {
+            send_to: vec!["host".into()],
+            latency,
+            ..Plan::default()
+        });
+        host.set_plan(Plan {
+            receive_from: vec!["client".into()],
+            latency,
+            ..Plan::default()
+        });
+
+        let start = Instant::now();
+        let mut receiver = None;
+        let mut fader = Fader::new(1.0);
+        let mut out = vec![0f32; 96 * 2]; // 2ms stereo
+        let mut decoded = Vec::new();
+        let mut captured_frames = 0usize;
+        let mut pending_frames = 0usize;
+        let mut max_tick_packets = 0usize;
+
+        for ms in (0..2600u64).step_by(2) {
+            let now = start + Duration::from_millis(ms);
+            pending_frames += 96; // 2ms at 48 kHz
+            if pending_frames >= 1024 {
+                let take = 1024;
+                pending_frames -= take;
+                let samples: Vec<f32> = (captured_frames..captured_frames + take)
+                    .flat_map(|i| {
+                        let t = i as f32 / FORMAT.rate as f32;
+                        let l = 0.5 * (std::f32::consts::TAU * 440.0 * t).sin();
+                        let r = 0.5 * (std::f32::consts::TAU * 880.0 * t).sin();
+                        [l, r]
+                    })
+                    .collect();
+                captured_frames += take;
+                client.capture_frames_at(&samples, None, now);
+            } else {
+                client.flush_paced_at(now);
+            }
+
+            let in_burst = ms >= drop_start_ms && ms < drop_start_ms + burst_ms;
+            let mut tick_packets = 0usize;
+            for body in from_client.try_iter() {
+                if body.first().copied() != Some(Channel::Report as u8) {
+                    tick_packets += 1;
+                }
+                if !in_burst && host.deliver("client", &body) == Delivery::Want {
+                    receiver = streaming(&host, "client");
+                }
+            }
+            max_tick_packets = max_tick_packets.max(tick_packets);
+
+            if let Some(receiver) = &receiver {
+                host.play("client", receiver, &mut fader, &mut out);
+                if ms >= 1000 {
+                    decoded.extend_from_slice(&out);
+                }
+            }
+        }
+
+        let gaps = decoded
+            .chunks(96)
+            .filter(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt() < 0.05)
+            .count();
+        (gaps, max_tick_packets)
+    }
+
+    #[test]
+    fn burst_packet_loss_recovers_across_fec_block_phases() {
+        // Sweep phases across the full 90ms RS8M(18, 10) FEC block: a 40ms
+        // total outage (dropping both source and repair packets) recovers with
+        // zero audio dropouts at every phase, and peak emission stays <= 2
+        // audio packets per 2ms worker tick.
+        for phase in 0..6u64 {
+            let (gaps, max_pkts) =
+                simulate_streams_burst(Duration::from_millis(200), 1500 + phase * 15, 40);
+            assert!(
+                max_pkts <= 2,
+                "phase {phase}: expected paced burst <= 2 packets, got {max_pkts}"
+            );
+            assert_eq!(gaps, 0, "phase {phase}: 40ms burst caused {gaps}ms of gaps");
+        }
+    }
+
+    #[test]
+    fn lower_latency_fec_profile_recovers_burst_loss_within_budget() {
+        // At 100ms latency, RS8M(8, 5) fits inside the budget and recovers
+        // 20ms burst outages across block phases.
+        for phase in 0..4u64 {
+            let (gaps, max_pkts) =
+                simulate_streams_burst(Duration::from_millis(100), 1500 + phase * 10, 20);
+            assert!(
+                max_pkts <= 2,
+                "phase {phase}: expected paced burst <= 2 packets, got {max_pkts}"
+            );
+            assert_eq!(gaps, 0, "phase {phase}: 20ms burst caused {gaps}ms of gaps");
+        }
     }
 }

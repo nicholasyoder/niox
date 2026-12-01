@@ -292,6 +292,15 @@ pub struct EncoderConfig {
     pub frame: Format,
     /// Audio per packet. Every packet must fit the context's maximum.
     pub packet_length: Duration,
+    /// Enable libroc's sender-side packet interleaver (`packet_interleaving`).
+    ///
+    /// In libroc 0.4 this shuffles packets within each individual FEC block
+    /// and flushes them at the block boundary (rather than interleaving across
+    /// blocks), which adds one block of latency and bursts the entire block at
+    /// once. Useful when evaluating Roc's interleaver or non-MDS FEC codes;
+    /// for RS8M, cross-block repair pacing at the transport layer is
+    /// preferred.
+    pub packet_interleaving: bool,
     pub fec: Fec,
     pub clock: Clock,
 }
@@ -347,6 +356,7 @@ impl Encoder {
         raw_config.frame_encoding = config.frame.encoding();
         raw_config.packet_encoding = config.frame.channels.packet_encoding();
         raw_config.packet_length = nanos(config.packet_length);
+        raw_config.packet_interleaving = u32::from(config.packet_interleaving);
         raw_config.fec_encoding = config.fec.encoding();
         raw_config.fec_block_source_packets = source;
         raw_config.fec_block_repair_packets = repair;
@@ -659,6 +669,7 @@ mod tests {
             EncoderConfig {
                 frame,
                 packet_length: Duration::from_millis(5),
+                packet_interleaving: false,
                 fec,
                 clock: Clock::External,
             },
@@ -815,5 +826,87 @@ mod tests {
             Encoder::new(&context, &config),
             Err(Error::Config(_))
         ));
+    }
+
+    #[test]
+    fn packet_interleaving_reorders_and_decodes_cleanly() {
+        let context = Context::new(MAX_PACKET).unwrap();
+        let (mut enc_config, dec_config) = configs(Fec::default(), Duration::from_millis(200));
+        enc_config.packet_interleaving = true;
+        let encoder = Encoder::new(&context, &enc_config).unwrap();
+        let decoder = Decoder::new(&context, &dec_config).unwrap();
+        let mut buf = vec![0u8; MAX_PACKET];
+        let mut out = vec![0f32; RATE as usize / 100 * 2];
+        let mut decoded = Vec::new();
+        let mut seqs = Vec::new();
+        for chunk in 0..300 {
+            encoder.push_frame(&tone(440.0, chunk * 480)).unwrap();
+            for &iface in encoder.interfaces() {
+                while let Some(packet) = encoder.pop_packet(iface, &mut buf).unwrap() {
+                    if iface == Interface::Source {
+                        seqs.push(u16::from_be_bytes([packet[2], packet[3]]));
+                    }
+                    decoder.push_packet(iface, packet).unwrap();
+                }
+            }
+            decoder.pop_frame(&mut out).unwrap();
+            while let Some(packet) = decoder.pop_feedback(&mut buf).unwrap() {
+                encoder.push_feedback(packet).unwrap();
+            }
+            if chunk >= 100 {
+                decoded.extend_from_slice(&out);
+            }
+        }
+        // Interleaving shuffles RTP sequence numbers out of strict +1 order.
+        let out_of_order = seqs.windows(2).any(|w| w[1] != w[0].wrapping_add(1));
+        assert!(
+            out_of_order,
+            "expected packet_interleaving to reorder packets"
+        );
+        assert_eq!(gaps(&decoded), 0);
+        assert!((rms(&decoded) - 0.5 / 2f32.sqrt()).abs() < 0.05);
+    }
+
+    #[test]
+    fn default_decoder_decodes_custom_rs8m_block_sizes() {
+        let context = Context::new(MAX_PACKET).unwrap();
+        for (source, repair, latency_ms) in [(12, 8, 150), (8, 5, 100), (6, 3, 60), (4, 2, 40)] {
+            let fec = Fec::Rs8m { source, repair };
+            let (enc_config, mut dec_config) = configs(fec, Duration::from_millis(latency_ms));
+            // Receiver keeps default (0, 0) RS8M config, as an older host does.
+            dec_config.fec = Fec::default();
+            let encoder = Encoder::new(&context, &enc_config).unwrap();
+            let decoder = Decoder::new(&context, &dec_config).unwrap();
+            let mut buf = vec![0u8; MAX_PACKET];
+            let mut out = vec![0f32; RATE as usize / 100 * 2];
+            let mut decoded = Vec::new();
+            let mut sources = 0usize;
+            for chunk in 0..250 {
+                encoder.push_frame(&tone(440.0, chunk * 480)).unwrap();
+                for &iface in encoder.interfaces() {
+                    while let Some(packet) = encoder.pop_packet(iface, &mut buf).unwrap() {
+                        if iface == Interface::Source {
+                            sources += 1;
+                            if sources.is_multiple_of(usize::try_from(source).unwrap()) {
+                                continue;
+                            }
+                        }
+                        decoder.push_packet(iface, packet).unwrap();
+                    }
+                }
+                decoder.pop_frame(&mut out).unwrap();
+                while let Some(packet) = decoder.pop_feedback(&mut buf).unwrap() {
+                    encoder.push_feedback(packet).unwrap();
+                }
+                if chunk >= 100 {
+                    decoded.extend_from_slice(&out);
+                }
+            }
+            assert_eq!(
+                gaps(&decoded),
+                0,
+                "RS({source}, {repair}) at {latency_ms}ms failed to repair loss"
+            );
+        }
     }
 }

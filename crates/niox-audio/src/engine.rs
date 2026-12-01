@@ -483,6 +483,8 @@ fn worker_loop(streams: &Streams, worker: &WorkerState) {
             }
         }
 
+        let has_paced = streams.flush_paced();
+
         for (peer, receiver, shared) in &local_players {
             if !shared.streaming.load(Ordering::Acquire) {
                 continue;
@@ -508,13 +510,14 @@ fn worker_loop(streams: &Streams, worker: &WorkerState) {
             }
         }
 
-        if any_streaming {
+        if any_streaming || has_paced {
             thread::sleep(WORKER_POLL_INTERVAL);
         } else {
             let mut active = worker.active.lock().unwrap_or_else(PoisonError::into_inner);
             while !worker.stop.load(Ordering::Acquire)
                 && worker.generation.load(Ordering::Acquire) == local_gen
                 && !active.has_pending_work()
+                && !streams.has_paced()
             {
                 active = worker
                     .wake

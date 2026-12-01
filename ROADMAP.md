@@ -80,11 +80,7 @@ secondary target. macOS is deferred (see below).
 - [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
 - [x] **Audio: diagnostics and drop logging** — rate-limited warnings with drop/xrun counters for Roc late-packet, unrecovered FEC, latency-tuner, and watchdog events, `nioxd`/`niox-session` IPC drops, and PipeWire xruns/overruns.
 - [x] **Audio: real-time PipeWire path** — `niox_sink` and host players run `process()` on PipeWire's RT thread (`StreamFlags::RT_PROCESS`) behind lock-free SPSC stereo ringbuffers (`StereoRing`) to an audio worker thread, with zero-alloc `sendmsg` in `AudioChannel::try_send`, verified glitch-free under CPU load on the test VMs.
-- [ ] **Audio: Roc packet interleaving and FEC tuning** — enable Roc
-  `packet_interleaving` in `niox-roc` / `niox-audio` and evaluate FEC
-  block sizing and repair-packet burst pacing so short LAN/Wi-Fi burst
-  drops spread across FEC blocks and recover cleanly within the latency
-  budget, verified under simulated burst packet loss.
+- [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
 - [ ] **Audio: native 48 kHz wire format and resampler quality** —
   register a custom 48 kHz stereo packet encoding via
   `roc_context_register_encoding()` on both ends in `niox-roc` to

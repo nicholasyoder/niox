@@ -460,10 +460,23 @@ user session.
     (902-byte packets). libroc silently drops packets bigger than its
     context's maximum, so an encoder whose packets could exceed it is
     refused up front.
-  - *FEC and latency.* Reed-Solomon FEC by default (Roc's 18 source + 10
-    repair packets per block). Repairs arrive at the end of a block, so
-    the receiver's latency target has to cover one block (90ms at 5ms
-    packets) for FEC to help; Roc's default 200ms does.
+  - *FEC, pacing, and latency.* Reed-Solomon FEC (`RS8M`) sized to the
+    configured latency target: `RS8M(18, 10)` at the default 200ms target
+    (90ms block, 55.6% redundancy), scaling down through `(12, 8)`,
+    `(8, 5)`, `(6, 3)`, and `(4, 2)` for lower latency targets so repair
+    packets always finish with headroom inside the budget (Roc's receiver
+    auto-detects block dimensions from the FECFRAME headers, keeping this
+    wire-compatible with older hosts). Outgoing packets pass through a
+    per-peer pacer on the audio worker thread: source packets from
+    multi-packet PipeWire capture quanta are smoothed to 5ms spacing
+    (capped against large power-saving quanta), and each block's repair
+    packets are separated from its source tail (15ms at 200ms latency) and
+    paced 5ms apart across the start of the next block while RTCP reports
+    go out immediately. This caps wire bursts at ~2 audio packets per tick
+    and spreads LAN/Wi-Fi burst drops across adjacent FEC blocks (libroc
+    0.4's `packet_interleaving` is exposed in `niox-roc` but left off for
+    `RS8M`, since it only shuffles within one block and dumps the whole
+    block in a single burst).
   - *Restarts.* A restarted sender starts a new RTP stream; the decoder
     drops the old session about 200ms after it goes quiet and picks up
     the new one by itself.
