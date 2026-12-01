@@ -8,7 +8,7 @@ name. Each step should fit in roughly one working session; split any
 that turn out bigger. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design each step implements.
 
-**Current priority: keyboard/mouse follow-ups and clipboard sharing.**
+**Current priority: audio reliability/quality improvements and clipboard sharing.**
 Keyboard/mouse reached Linux parity with NKMS and replaced it, and
 audio, the code review's follow-ups, and the tray icon and settings
 window shipped in 0.3.0. Further steps come from *Explicitly deferred*
@@ -78,6 +78,33 @@ secondary target. macOS is deferred (see below).
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
 - [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
+- [ ] **Audio: diagnostics and drop logging** — surface audio glitch and
+  drop signals instead of hiding them at `debug` (rate-limited warnings
+  for `nioxd`'s inbound `AudioChannel` drops and Roc's `ROC_LOG_NOTE`
+  late-packet, FEC-drop, latency-tuner, and watchdog events, plus drop
+  counters where useful), so glitches are immediately attributable to
+  PipeWire xruns, IPC drops, or network/FEC loss.
+- [ ] **Audio: real-time PipeWire path** — move `niox_sink` and host
+  player `process()` callbacks in `niox-audio` onto PipeWire's RT thread
+  (`StreamFlags::RT_PROCESS`) behind lock-free ringbuffers to a worker
+  thread running Roc encode/decode and IPC, removing mutexes, syscalls,
+  and `apply_plan`/timer contention from the audio hot path; eliminate
+  the per-packet `Vec` allocation in `niox_ipc::AudioChannel::try_send`;
+  and verify glitch-free audio under CPU load on the test VMs.
+- [ ] **Audio: Roc packet interleaving and FEC tuning** — enable Roc
+  `packet_interleaving` in `niox-roc` / `niox-audio` and evaluate FEC
+  block sizing and repair-packet burst pacing so short LAN/Wi-Fi burst
+  drops spread across FEC blocks and recover cleanly within the latency
+  budget, verified under simulated burst packet loss.
+- [ ] **Audio: native 48 kHz wire format and resampler quality** —
+  register a custom 48 kHz stereo packet encoding via
+  `roc_context_register_encoding()` on both ends in `niox-roc` to
+  eliminate the 48 kHz → 44.1 kHz → 48 kHz double resampling (removing
+  sender-side resampling completely), evaluate bumping Roc's
+  `resampler_profile` to `HIGH` (and `BUILTIN` vs. `SPEEX` for
+  clock-drift tracking), bump the transport protocol version if the
+  wire format changes incompatibly, and verify audio quality and latency
+  on the test VMs.
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`
