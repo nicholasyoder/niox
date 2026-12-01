@@ -42,6 +42,7 @@
 //! own: Roc's RTP sequence numbers, jitter buffer, and FEC handle loss and
 //! reordering.
 
+mod diag;
 mod engine;
 mod streams;
 

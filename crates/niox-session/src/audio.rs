@@ -13,10 +13,9 @@
 //! lasts until niox-session stops: it's runtime state, not config.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use niox_audio::{Engine, Plan};
 use niox_ipc::audio::MAX_PACKET;
@@ -25,6 +24,48 @@ use tracing::{debug, info, warn};
 
 use crate::view::View;
 
+/// Minimum interval between repeated IPC audio drop warnings.
+const WARN_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DropReport {
+    total: u64,
+    suppressed: u64,
+}
+
+#[derive(Debug, Default)]
+struct RateLimit {
+    total: u64,
+    suppressed: u64,
+    last_warn: Option<Instant>,
+}
+
+impl RateLimit {
+    fn record(&mut self, now: Instant) -> Option<DropReport> {
+        self.total += 1;
+        let due = self
+            .last_warn
+            .is_none_or(|last| now.saturating_duration_since(last) >= WARN_INTERVAL);
+        if due {
+            let suppressed = std::mem::take(&mut self.suppressed);
+            self.last_warn = Some(now);
+            Some(DropReport {
+                total: self.total,
+                suppressed,
+            })
+        } else {
+            self.suppressed += 1;
+            None
+        }
+    }
+
+    fn reset(&mut self) -> u64 {
+        let total = self.total;
+        *self = Self::default();
+        total
+    }
+}
+
 /// The channel while it's held, shared with the engine's sends.
 type Slot = Arc<Mutex<Option<Arc<AudioChannel>>>>;
 
@@ -32,6 +73,7 @@ type Slot = Arc<Mutex<Option<Arc<AudioChannel>>>>;
 pub struct Audio {
     engine: Option<Arc<Engine>>,
     channel: Slot,
+    outgoing_drops: Arc<Mutex<RateLimit>>,
     planned: Mutex<Planned>,
 }
 
@@ -48,14 +90,31 @@ impl Audio {
     /// without audio.
     pub fn start() -> Self {
         let channel: Slot = Arc::default();
+        let outgoing_drops = Arc::new(Mutex::new(RateLimit::default()));
         let out = {
             let channel = Arc::clone(&channel);
-            let dropped = AtomicU64::new(0);
-            let drop_one = move |why: &dyn std::fmt::Display| {
-                // Logged now and then: the 1st, 2nd, 4th, 8th...
-                let count = dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                if count.is_power_of_two() {
-                    warn!(count, "dropped outgoing audio: {why}");
+            let outgoing_drops = Arc::clone(&outgoing_drops);
+            let drop_one = move |peer: &str, why: &dyn std::fmt::Display| {
+                if let Some(report) = lock(&outgoing_drops).record(Instant::now()) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            peer,
+                            dropped = report.total,
+                            suppressed = report.suppressed,
+                            "dropped outgoing IPC audio to nioxd (peer={peer}, dropped={}, suppressed={}): {why}",
+                            report.total,
+                            report.suppressed,
+                        );
+                    } else {
+                        warn!(
+                            peer,
+                            dropped = report.total,
+                            "dropped outgoing IPC audio to nioxd (peer={peer}, dropped={}): {why}",
+                            report.total,
+                        );
+                    }
+                } else {
+                    debug!(peer, "dropped outgoing IPC audio to nioxd: {why}");
                 }
             };
             Arc::new(move |peer: &str, body: &[u8]| {
@@ -68,8 +127,8 @@ impl Audio {
                 // audio is worthless anyway.
                 match held.try_send(peer, body) {
                     Ok(true) => {}
-                    Ok(false) => drop_one(&"nioxd isn't keeping up"),
-                    Err(e) => drop_one(&e),
+                    Ok(false) => drop_one(peer, &"nioxd isn't keeping up"),
+                    Err(e) => drop_one(peer, &e),
                 }
             })
         };
@@ -86,6 +145,7 @@ impl Audio {
         Self {
             engine,
             channel,
+            outgoing_drops,
             planned: Mutex::default(),
         }
     }
@@ -96,6 +156,7 @@ impl Audio {
         Self {
             engine: None,
             channel: Arc::default(),
+            outgoing_drops: Arc::default(),
             planned: Mutex::default(),
         }
     }
@@ -108,9 +169,15 @@ impl Audio {
     /// the one held, and replans.
     pub fn set_channel(&self, channel: Option<AudioChannel>, view: &View) {
         let channel = channel.map(Arc::new);
-        if let Some(old) = std::mem::replace(&mut *lock(&self.channel), channel.clone()) {
+        let old = std::mem::replace(&mut *lock(&self.channel), channel.clone());
+        let had_old = old.is_some();
+        if let Some(old) = old {
             // Ends its reader.
             old.shutdown();
+        }
+        let dropped = lock(&self.outgoing_drops).reset();
+        if had_old && dropped > 0 {
+            warn!(dropped, "audio channel ended with outgoing IPC audio drops");
         }
         if let (Some(channel), Some(engine)) = (channel, &self.engine) {
             let engine = Arc::clone(engine);
@@ -201,13 +268,30 @@ pub fn plan(view: &View, granted: bool, muted: &BTreeSet<String>) -> Plan {
 /// Hands every packet on `channel` to the engine until the channel ends.
 fn read(channel: &AudioChannel, engine: &Engine) {
     let mut buf = [0u8; MAX_PACKET];
+    let mut bad = RateLimit::default();
     loop {
         match channel.recv(&mut buf) {
             Ok(Some(packet)) => engine.deliver(packet.peer, packet.body),
             Ok(None) => break,
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                debug!("bad packet on the audio channel: {e}");
+                if let Some(report) = bad.record(Instant::now()) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            dropped = report.total,
+                            suppressed = report.suppressed,
+                            "dropped malformed packet on the audio channel: {e}"
+                        );
+                    } else {
+                        warn!(
+                            dropped = report.total,
+                            "dropped malformed packet on the audio channel: {e}"
+                        );
+                    }
+                } else {
+                    debug!("bad packet on the audio channel: {e}");
+                }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 warn!("reading the audio channel: {e}");
                 break;
@@ -309,5 +393,34 @@ mod tests {
         };
         assert_eq!(plan(&view(true), false, &BTreeSet::new()), empty);
         assert_eq!(plan(&view(false), true, &BTreeSet::new()), empty);
+    }
+
+    #[test]
+    fn rate_limit_throttles_and_resets() {
+        let mut limit = RateLimit::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            limit.record(t0),
+            Some(DropReport {
+                total: 1,
+                suppressed: 0
+            })
+        );
+        assert_eq!(limit.record(t0 + Duration::from_secs(1)), None);
+        assert_eq!(
+            limit.record(t0 + WARN_INTERVAL),
+            Some(DropReport {
+                total: 3,
+                suppressed: 1
+            })
+        );
+        assert_eq!(limit.reset(), 3);
+        assert_eq!(
+            limit.record(t0 + WARN_INTERVAL),
+            Some(DropReport {
+                total: 1,
+                suppressed: 0
+            })
+        );
     }
 }

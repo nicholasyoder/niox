@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use niox_roc::{Channels, Clock, Context, DecoderConfig, EncoderConfig, Fec, Format};
 use tracing::{debug, info, warn};
 
+use crate::diag::RateLimit;
 use crate::{Channel, Receiver, Sender};
 
 /// Every stream's frame format: what the sink captures and players play.
@@ -94,6 +95,39 @@ struct Playing {
     waiting: u32,
 }
 
+#[derive(Debug, Default)]
+struct Diagnostics {
+    deliver_drops: RateLimit,
+    encode_errors: RateLimit,
+    decode_errors: RateLimit,
+}
+
+impl Diagnostics {
+    fn flush(&mut self, now: Instant) {
+        if let Some(report) = self.deliver_drops.flush(now) {
+            warn!(
+                dropped = report.total,
+                suppressed = report.suppressed,
+                "dropped malformed or rejected audio bodies"
+            );
+        }
+        if let Some(report) = self.encode_errors.flush(now) {
+            warn!(
+                dropped = report.total,
+                suppressed = report.suppressed,
+                "audio encoding failures occurred"
+            );
+        }
+        if let Some(report) = self.decode_errors.flush(now) {
+            warn!(
+                dropped = report.total,
+                suppressed = report.suppressed,
+                "audio decoding failures occurred"
+            );
+        }
+    }
+}
+
 pub(crate) struct Streams {
     context: Context,
     out: Out,
@@ -108,6 +142,9 @@ pub(crate) struct Streams {
     /// Clients whose first bodies have asked for a receiver that hasn't
     /// been made yet, so each asks once.
     wanted: Mutex<HashSet<String>>,
+    /// Rate-limited drop and encode/decode error counters; locked only on
+    /// error paths and the once-a-second flush.
+    diag: Mutex<Diagnostics>,
 }
 
 impl std::fmt::Debug for Streams {
@@ -138,6 +175,7 @@ impl Streams {
             last_capture: Mutex::default(),
             receivers: Mutex::default(),
             wanted: Mutex::default(),
+            diag: Mutex::default(),
         })
     }
 
@@ -192,7 +230,7 @@ impl Streams {
         let channel = match Channel::split(body) {
             Ok((channel, _)) => channel,
             Err(e) => {
-                debug!(peer, "dropped audio body: {e}");
+                self.warn_deliver_drop(peer, &e);
                 return Delivery::Dropped;
             }
         };
@@ -245,9 +283,26 @@ impl Streams {
         match result {
             Ok(()) => Delivery::Delivered,
             Err(e) => {
-                debug!(peer, "dropped audio body: {e}");
+                self.warn_deliver_drop(peer, &e);
                 Delivery::Dropped
             }
+        }
+    }
+
+    fn warn_deliver_drop(&self, peer: &str, err: &crate::Error) {
+        if let Some(report) = lock(&self.diag).deliver_drops.record(Instant::now()) {
+            if report.suppressed > 0 {
+                warn!(
+                    peer,
+                    dropped = report.total,
+                    suppressed = report.suppressed,
+                    "dropped audio body: {err}"
+                );
+            } else {
+                warn!(peer, dropped = report.total, "dropped audio body: {err}");
+            }
+        } else {
+            debug!(peer, "dropped audio body: {err}");
         }
     }
 
@@ -351,6 +406,8 @@ impl Streams {
         for peer in &gone {
             receivers.remove(peer);
         }
+        drop(receivers);
+        lock(&self.diag).flush(Instant::now());
         gone
     }
 
@@ -365,21 +422,40 @@ impl Streams {
         );
         let gap = lock(&self.last_capture)
             .replace((now, length))
-            .is_some_and(|(last, length)| {
-                now.saturating_duration_since(last) > length + CAPTURE_GAP
+            .and_then(|(last, prev_len)| {
+                let elapsed = now.saturating_duration_since(last);
+                (elapsed > prev_len + CAPTURE_GAP).then(|| elapsed.saturating_sub(prev_len))
             });
         let mut senders = lock(&self.senders);
-        if gap {
-            debug!("audio resumed after a pause; starting new streams");
-            for sender in senders.values_mut() {
-                if let Ok(fresh) = Sender::new(&self.context, &encoder_config()) {
-                    *sender = fresh;
+        if let Some(gap) = gap {
+            let gap_ms = gap.as_millis();
+            info!(
+                gap_ms,
+                "audio capture resumed after {gap_ms}ms gap; restarting streams"
+            );
+            for (peer, sender) in senders.iter_mut() {
+                match Sender::new(&self.context, &encoder_config()) {
+                    Ok(fresh) => *sender = fresh,
+                    Err(e) => warn!(peer, "restarting audio stream after gap: {e}"),
                 }
             }
         }
         for (peer, sender) in senders.iter() {
             if let Err(e) = sender.push(samples, |body| (self.out)(peer, body)) {
-                debug!(peer, "encoding audio: {e}");
+                if let Some(report) = lock(&self.diag).encode_errors.record(now) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            peer,
+                            dropped = report.total,
+                            suppressed = report.suppressed,
+                            "encoding audio failed: {e}"
+                        );
+                    } else {
+                        warn!(peer, dropped = report.total, "encoding audio failed: {e}");
+                    }
+                } else {
+                    debug!(peer, "encoding audio failed: {e}");
+                }
             }
         }
     }
@@ -428,7 +504,20 @@ impl Streams {
     ) {
         // Decoded even when muted, so the stream stays current.
         if let Err(e) = receiver.pop(samples, |body| (self.out)(peer, body)) {
-            debug!(peer, "decoding audio: {e}");
+            if let Some(report) = lock(&self.diag).decode_errors.record(Instant::now()) {
+                if report.suppressed > 0 {
+                    warn!(
+                        peer,
+                        dropped = report.total,
+                        suppressed = report.suppressed,
+                        "decoding audio failed: {e}"
+                    );
+                } else {
+                    warn!(peer, dropped = report.total, "decoding audio failed: {e}");
+                }
+            } else {
+                debug!(peer, "decoding audio failed: {e}");
+            }
             samples.fill(0.0);
         }
         fader.apply(samples, self.gain(peer));
@@ -921,5 +1010,13 @@ mod tests {
         let second = ssrcs(&from_client);
         assert_eq!(second.len(), 1, "{second:?}");
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn malformed_bodies_increment_drop_counter() {
+        let (_client, host, _) = pair();
+        assert_eq!(host.deliver("client", &[]), Delivery::Dropped);
+        assert_eq!(host.deliver("client", &[99, 1]), Delivery::Dropped);
+        assert_eq!(lock(&host.diag).deliver_drops.total(), 2);
     }
 }

@@ -78,12 +78,7 @@ secondary target. macOS is deferred (see below).
 - [x] **Tray icon** — a `ksni` StatusNotifierItem in niox-session showing focus and nioxd's state, with focus, mute, and follow-focus in its menu.
 - [x] **Settings window** — `niox-settings` (egui), its own subpackage: this machine's key, peers, hotkey by capture, and audio.
 - [x] **KM: skip a client in the focus cycle** — per-peer `skip` flag in config, status, `nioxctl`, the tray menu, and `niox-settings`, keeping skipped clients out of hotkey cycling while keeping them connected and explicitly focusable.
-- [ ] **Audio: diagnostics and drop logging** — surface audio glitch and
-  drop signals instead of hiding them at `debug` (rate-limited warnings
-  for `nioxd`'s inbound `AudioChannel` drops and Roc's `ROC_LOG_NOTE`
-  late-packet, FEC-drop, latency-tuner, and watchdog events, plus drop
-  counters where useful), so glitches are immediately attributable to
-  PipeWire xruns, IPC drops, or network/FEC loss.
+- [x] **Audio: diagnostics and drop logging** — rate-limited warnings with drop/xrun counters for Roc late-packet, unrecovered FEC, latency-tuner, and watchdog events, `nioxd`/`niox-session` IPC drops, and PipeWire xruns/overruns.
 - [ ] **Audio: real-time PipeWire path** — move `niox_sink` and host
   player `process()` callbacks in `niox-audio` onto PipeWire's RT thread
   (`StreamFlags::RT_PROCESS`) behind lock-free ringbuffers to a worker

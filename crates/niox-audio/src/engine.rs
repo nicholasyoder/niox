@@ -52,7 +52,8 @@ use spa::utils::result::AsyncSeq;
 use tracing::{debug, info, warn};
 
 use crate::Receiver;
-use crate::streams::{Delivery, FORMAT, Fader, Out, Plan, Streams};
+use crate::diag::{RateLimit, TimelineMonitor, frame_duration};
+use crate::streams::{CAPTURE_GAP, Delivery, FORMAT, Fader, Out, Plan, Streams};
 
 /// The niox sink's node name, which the default-output setting refers to.
 pub const SINK_NAME: &str = "niox_sink";
@@ -265,7 +266,7 @@ struct State {
 /// unless the two are configured differently, and follows Roc's measured
 /// end-to-end latency once the hosts' feedback reports it.
 struct Sink {
-    _listener: StreamListener<Vec<f32>>,
+    _listener: StreamListener<SinkData>,
     stream: StreamRc,
     /// The latency the port reports, and whether it was measured.
     reported: (Duration, bool),
@@ -737,10 +738,28 @@ fn serialize(object: spa::pod::Object) -> Vec<u8> {
 
 const FRAME_BYTES: usize = 2 * size_of::<f32>();
 
+/// Floor for slow-callback warnings, so tiny quanta don't warn on minor jitter.
+const MIN_PROCESS_BUDGET: Duration = Duration::from_millis(2);
+
+/// The niox sink's state on the PipeWire thread.
+#[derive(Default)]
+struct SinkData {
+    samples: Vec<f32>,
+    timeline: TimelineMonitor,
+    no_buffer: RateLimit,
+    corrupted: RateLimit,
+    xruns: RateLimit,
+    slow_process: RateLimit,
+}
+
 /// A player's state on the PipeWire thread.
 struct Playback {
     samples: Vec<f32>,
     fader: Fader,
+    timeline: TimelineMonitor,
+    no_buffer: RateLimit,
+    xruns: RateLimit,
+    slow_process: RateLimit,
 }
 
 fn make_sink(state: &Rc<RefCell<State>>, plan: &Plan) -> Result<Sink, pw::Error> {
@@ -757,39 +776,134 @@ fn make_sink(state: &Rc<RefCell<State>>, plan: &Plan) -> Result<Sink, pw::Error>
         },
     )?;
     let listener = stream
-        .add_local_listener_with_user_data(Vec::<f32>::new())
-        .state_changed(|_, _, old, new| {
+        .add_local_listener_with_user_data(SinkData::default())
+        .state_changed(|_, sink_data, old, new| {
+            if !matches!(new, StreamState::Streaming) {
+                sink_data.timeline.reset();
+            }
             if let StreamState::Error(e) = &new {
                 warn!("niox sink: {e}");
             } else {
                 debug!(?old, ?new, "niox sink");
             }
         })
-        .process(move |stream, samples| {
+        .process(move |stream, sink_data| {
+            let started = Instant::now();
             let Some(mut buffer) = stream.dequeue_buffer() else {
+                if let Some(report) = sink_data.no_buffer.record(started) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            xruns = report.total,
+                            suppressed = report.suppressed,
+                            "PipeWire niox sink had no buffer available (xrun)"
+                        );
+                    } else {
+                        warn!(
+                            xruns = report.total,
+                            "PipeWire niox sink had no buffer available (xrun)"
+                        );
+                    }
+                }
                 return;
             };
             let Some(data) = buffer.datas_mut().first_mut() else {
                 return;
             };
-            let (offset, size) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+            let chunk = data.chunk();
+            if chunk.flags().contains(spa::buffer::ChunkFlags::CORRUPTED)
+                && let Some(report) = sink_data.corrupted.record(started)
+            {
+                if report.suppressed > 0 {
+                    warn!(
+                        corrupted = report.total,
+                        suppressed = report.suppressed,
+                        "PipeWire niox sink received a corrupted audio chunk"
+                    );
+                } else {
+                    warn!(
+                        corrupted = report.total,
+                        "PipeWire niox sink received a corrupted audio chunk"
+                    );
+                }
+            }
+            let (offset, size) = (chunk.offset() as usize, chunk.size() as usize);
             let Some(bytes) = data.data() else {
                 return;
             };
             let Some(bytes) = bytes.get(offset..offset + size) else {
                 return;
             };
-            let bytes = &bytes[..bytes.len() / FRAME_BYTES * FRAME_BYTES];
-            samples.clear();
-            samples.extend(
+            let frames = bytes.len() / FRAME_BYTES;
+            let bytes = &bytes[..frames * FRAME_BYTES];
+            if frames > 0
+                && let Ok(time) = stream.time()
+                && let Some(missed) = sink_data.timeline.check(
+                    time.ticks(),
+                    time.rate().num,
+                    time.rate().denom,
+                    frames,
+                    Some(CAPTURE_GAP),
+                )
+                && let Some(report) = sink_data.xruns.record(started)
+            {
+                let missed_ms = missed.as_millis();
+                if report.suppressed > 0 {
+                    warn!(
+                        xruns = report.total,
+                        suppressed = report.suppressed,
+                        missed_ms,
+                        "PipeWire niox sink xrun ({missed_ms}ms timeline gap, xruns={}, suppressed={})",
+                        report.total,
+                        report.suppressed,
+                    );
+                } else {
+                    warn!(
+                        xruns = report.total,
+                        missed_ms,
+                        "PipeWire niox sink xrun ({missed_ms}ms timeline gap, xruns={})",
+                        report.total,
+                    );
+                }
+            }
+            sink_data.samples.clear();
+            sink_data.samples.extend(
                 bytes
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .map(|b| f32::from_le_bytes(*b)),
             );
-            if !samples.is_empty() {
-                streams.capture(samples);
+            if !sink_data.samples.is_empty() {
+                streams.capture(&sink_data.samples);
+            }
+            drop(buffer);
+            let elapsed = started.elapsed();
+            let budget = frame_duration(frames);
+            if frames > 0
+                && elapsed > budget.max(MIN_PROCESS_BUDGET)
+                && let Some(report) = sink_data.slow_process.record(Instant::now())
+            {
+                let elapsed_ms = elapsed.as_millis();
+                let budget_ms = budget.as_millis();
+                if report.suppressed > 0 {
+                    warn!(
+                        count = report.total,
+                        suppressed = report.suppressed,
+                        elapsed_ms,
+                        budget_ms,
+                        "PipeWire niox sink process callback overran its quantum ({elapsed_ms}ms > {budget_ms}ms, count={}, suppressed={})",
+                        report.total,
+                        report.suppressed,
+                    );
+                } else {
+                    warn!(
+                        count = report.total,
+                        elapsed_ms,
+                        budget_ms,
+                        "PipeWire niox sink process callback overran its quantum ({elapsed_ms}ms > {budget_ms}ms, count={})",
+                        report.total,
+                    );
+                }
             }
         })
         .register()?;
@@ -875,6 +989,10 @@ fn make_player(
         samples: Vec::new(),
         // Starts where the plan has it: a muted client starts silent.
         fader: Fader::new(streams.gain(peer)),
+        timeline: TimelineMonitor::default(),
+        no_buffer: RateLimit::default(),
+        xruns: RateLimit::default(),
+        slow_process: RateLimit::default(),
     };
     let peer = peer.to_owned();
     let playing = Arc::clone(&receiver);
@@ -883,8 +1001,12 @@ fn make_player(
         .state_changed({
             let (peer, streams, receiver) =
                 (peer.clone(), Arc::clone(&streams), Arc::clone(&receiver));
-            move |_, _, old, new| {
-                streams.set_output(&peer, &receiver, matches!(new, StreamState::Streaming));
+            move |_, playback, old, new| {
+                let streaming = matches!(new, StreamState::Streaming);
+                if !streaming {
+                    playback.timeline.reset();
+                }
+                streams.set_output(&peer, &receiver, streaming);
                 if let StreamState::Error(e) = &new {
                     warn!(peer, "player: {e}");
                 } else {
@@ -893,8 +1015,32 @@ fn make_player(
             }
         })
         .process(move |stream, playback| {
-            let Playback { samples, fader } = playback;
+            let started = Instant::now();
+            let Playback {
+                samples,
+                fader,
+                timeline,
+                no_buffer,
+                xruns,
+                slow_process,
+            } = playback;
             let Some(mut buffer) = stream.dequeue_buffer() else {
+                if let Some(report) = no_buffer.record(started) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            peer,
+                            xruns = report.total,
+                            suppressed = report.suppressed,
+                            "PipeWire player had no buffer available (xrun)"
+                        );
+                    } else {
+                        warn!(
+                            peer,
+                            xruns = report.total,
+                            "PipeWire player had no buffer available (xrun)"
+                        );
+                    }
+                }
                 return;
             };
             let requested = usize::try_from(buffer.requested()).unwrap_or(usize::MAX);
@@ -908,6 +1054,38 @@ fn make_player(
             if requested > 0 {
                 frames = frames.min(requested);
             }
+            if frames > 0
+                && let Ok(time) = stream.time()
+                && let Some(missed) = timeline.check(
+                    time.ticks(),
+                    time.rate().num,
+                    time.rate().denom,
+                    frames,
+                    None,
+                )
+                && let Some(report) = xruns.record(started)
+            {
+                let missed_ms = missed.as_millis();
+                if report.suppressed > 0 {
+                    warn!(
+                        peer,
+                        xruns = report.total,
+                        suppressed = report.suppressed,
+                        missed_ms,
+                        "PipeWire player xrun for {peer} ({missed_ms}ms timeline gap, xruns={}, suppressed={})",
+                        report.total,
+                        report.suppressed,
+                    );
+                } else {
+                    warn!(
+                        peer,
+                        xruns = report.total,
+                        missed_ms,
+                        "PipeWire player xrun for {peer} ({missed_ms}ms timeline gap, xruns={})",
+                        report.total,
+                    );
+                }
+            }
             samples.resize(frames * 2, 0.0);
             streams.play(&peer, &playing, fader, samples);
             for (out, sample) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(samples.iter()) {
@@ -917,6 +1095,37 @@ fn make_player(
             *chunk.offset_mut() = 0;
             *chunk.stride_mut() = FRAME_BYTES as i32;
             *chunk.size_mut() = (frames * FRAME_BYTES) as u32;
+            drop(buffer);
+            let elapsed = started.elapsed();
+            let budget = frame_duration(frames);
+            if frames > 0
+                && elapsed > budget.max(MIN_PROCESS_BUDGET)
+                && let Some(report) = slow_process.record(Instant::now())
+            {
+                let elapsed_ms = elapsed.as_millis();
+                let budget_ms = budget.as_millis();
+                if report.suppressed > 0 {
+                    warn!(
+                        peer,
+                        count = report.total,
+                        suppressed = report.suppressed,
+                        elapsed_ms,
+                        budget_ms,
+                        "PipeWire player process callback for {peer} overran its quantum ({elapsed_ms}ms > {budget_ms}ms, count={}, suppressed={})",
+                        report.total,
+                        report.suppressed,
+                    );
+                } else {
+                    warn!(
+                        peer,
+                        count = report.total,
+                        elapsed_ms,
+                        budget_ms,
+                        "PipeWire player process callback for {peer} overran its quantum ({elapsed_ms}ms > {budget_ms}ms, count={})",
+                        report.total,
+                    );
+                }
+            }
         })
         .register()?;
     let format = format_param();

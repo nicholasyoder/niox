@@ -14,14 +14,61 @@
 //! KM restarts ([`Relay::set_handle`]).
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use niox_ipc::AudioChannel;
 use niox_ipc::audio::MAX_PACKET;
 use niox_transport::{Handle, PeerId, SendError, Subsystem};
 use tracing::{debug, error, info, warn};
+
+/// Minimum interval between repeated drop/error warnings for the same
+/// condition.
+const WARN_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DropReport {
+    total: u64,
+    suppressed: u64,
+}
+
+#[derive(Debug, Default)]
+struct RateLimit {
+    total: u64,
+    suppressed: u64,
+    last_warn: Option<Instant>,
+}
+
+impl RateLimit {
+    fn record(&mut self, now: Instant) -> Option<DropReport> {
+        self.total += 1;
+        let due = self
+            .last_warn
+            .is_none_or(|last| now.saturating_duration_since(last) >= WARN_INTERVAL);
+        if due {
+            let suppressed = std::mem::take(&mut self.suppressed);
+            self.last_warn = Some(now);
+            Some(DropReport {
+                total: self.total,
+                suppressed,
+            })
+        } else {
+            self.suppressed += 1;
+            None
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.total
+    }
+
+    fn reset(&mut self) -> u64 {
+        let total = self.total;
+        *self = Self::default();
+        total
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Relay {
@@ -32,7 +79,9 @@ pub struct Relay {
     /// The running transport, if any.
     handle: Mutex<Option<Handle>>,
     /// Inbound bodies dropped because niox-session was behind.
-    dropped: AtomicU64,
+    inbound_drops: Mutex<RateLimit>,
+    /// Unexpected errors sending inbound bodies to niox-session.
+    inbound_errors: Mutex<RateLimit>,
 }
 
 impl Relay {
@@ -46,6 +95,7 @@ impl Relay {
     pub fn set_channel(self: &Arc<Self>, channel: Option<AudioChannel>) {
         let channel = channel.map(Arc::new);
         let old = std::mem::replace(&mut *lock(&self.channel), channel.clone());
+        let had_old = old.is_some();
         if let Some(old) = old {
             // Wakes the reader, which then finishes.
             old.shutdown();
@@ -56,7 +106,15 @@ impl Relay {
         {
             error!("the audio channel's reader thread panicked");
         }
-        self.dropped.store(0, Ordering::Relaxed);
+        let dropped = lock(&self.inbound_drops).reset();
+        let errors = lock(&self.inbound_errors).reset();
+        if had_old && (dropped > 0 || errors > 0) {
+            warn!(
+                dropped,
+                errors,
+                "audio channel ended with inbound IPC audio drops (dropped={dropped}, errors={errors})"
+            );
+        }
         let Some(channel) = channel else {
             return;
         };
@@ -88,18 +146,63 @@ impl Relay {
             return;
         };
         let name = handle.peer_name(peer);
-        match channel.try_send(&name, body) {
+        self.deliver_on(&channel, &name, body);
+    }
+
+    fn deliver_on(&self, channel: &AudioChannel, peer: &str, body: &[u8]) {
+        match channel.try_send(peer, body) {
             Ok(true) => {}
             Ok(false) => {
-                let dropped = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
-                if dropped.is_power_of_two() {
-                    debug!(dropped, "niox-session is behind on audio; dropping packets");
+                if let Some(report) = lock(&self.inbound_drops).record(Instant::now()) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            peer,
+                            dropped = report.total,
+                            suppressed = report.suppressed,
+                            "niox-session is behind on audio; dropping inbound IPC packets \
+                             (peer={peer}, dropped={}, suppressed={})",
+                            report.total,
+                            report.suppressed,
+                        );
+                    } else {
+                        warn!(
+                            peer,
+                            dropped = report.total,
+                            "niox-session is behind on audio; dropping inbound IPC packets \
+                             (peer={peer}, dropped={})",
+                            report.total,
+                        );
+                    }
+                } else {
+                    debug!(
+                        peer,
+                        "niox-session is behind on audio; dropped inbound IPC packet"
+                    );
                 }
             }
             // niox-session closed its end; the control socket is about to
             // notice and close ours.
             Err(e) if is_closed(&e) => {}
-            Err(e) => debug!(peer = %name, "passing audio to niox-session: {e}"),
+            Err(e) => {
+                if let Some(report) = lock(&self.inbound_errors).record(Instant::now()) {
+                    if report.suppressed > 0 {
+                        warn!(
+                            peer,
+                            count = report.total,
+                            suppressed = report.suppressed,
+                            "passing audio to niox-session: {e}"
+                        );
+                    } else {
+                        warn!(
+                            peer,
+                            count = report.total,
+                            "passing audio to niox-session: {e}"
+                        );
+                    }
+                } else {
+                    debug!(peer, "passing audio to niox-session: {e}");
+                }
+            }
         }
     }
 
@@ -108,7 +211,8 @@ impl Relay {
     fn forward_outbound(&self, channel: &AudioChannel) {
         info!("audio channel open");
         let mut buf = [0u8; MAX_PACKET];
-        let mut failures = 0u64;
+        let mut send_errors = RateLimit::default();
+        let mut unknown_peer = RateLimit::default();
         loop {
             let packet = match channel.recv(&mut buf) {
                 Ok(Some(packet)) => packet,
@@ -130,9 +234,12 @@ impl Relay {
                 continue;
             };
             let Some(peer) = handle.peer_id(packet.peer) else {
-                failures += 1;
-                if failures.is_power_of_two() {
-                    debug!(peer = packet.peer, "audio for a peer that isn't configured");
+                if unknown_peer.record(Instant::now()).is_some() {
+                    debug!(
+                        peer = packet.peer,
+                        count = unknown_peer.total(),
+                        "audio for a peer that isn't configured"
+                    );
                 }
                 continue;
             };
@@ -140,19 +247,41 @@ impl Relay {
                 // A peer that's down: the stream carries on once it's back.
                 Ok(()) | Err(SendError::NotConnected) => {}
                 Err(e) => {
-                    failures += 1;
-                    if failures.is_power_of_two() {
+                    if let Some(report) = send_errors.record(Instant::now()) {
+                        if report.suppressed > 0 {
+                            warn!(
+                                peer = packet.peer,
+                                dropped = report.total,
+                                suppressed = report.suppressed,
+                                "sending outbound audio failed: {:#}",
+                                anyhow::Error::from(e)
+                            );
+                        } else {
+                            warn!(
+                                peer = packet.peer,
+                                dropped = report.total,
+                                "sending outbound audio failed: {:#}",
+                                anyhow::Error::from(e)
+                            );
+                        }
+                    } else {
                         debug!(
                             peer = packet.peer,
-                            count = failures,
-                            "sending audio: {:#}",
+                            "sending outbound audio failed: {:#}",
                             anyhow::Error::from(e)
                         );
                     }
                 }
             }
         }
-        info!("audio channel closed");
+        if send_errors.total() > 0 {
+            warn!(
+                outbound_drops = send_errors.total(),
+                "audio channel closed with outbound audio send failures"
+            );
+        } else {
+            info!("audio channel closed");
+        }
     }
 }
 
@@ -165,4 +294,51 @@ fn is_closed(e: &io::Error) -> bool {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_warns_immediately_then_throttles() {
+        let mut limit = RateLimit::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            limit.record(t0),
+            Some(DropReport {
+                total: 1,
+                suppressed: 0
+            })
+        );
+        assert_eq!(limit.record(t0 + Duration::from_secs(1)), None);
+        assert_eq!(limit.record(t0 + Duration::from_secs(4)), None);
+        assert_eq!(
+            limit.record(t0 + WARN_INTERVAL),
+            Some(DropReport {
+                total: 4,
+                suppressed: 2
+            })
+        );
+        assert_eq!(limit.reset(), 4);
+        assert_eq!(limit.total(), 0);
+    }
+
+    #[test]
+    fn relay_counts_inbound_channel_backpressure_drops() {
+        let relay = Relay::default();
+        let (a, _b) = AudioChannel::pair().unwrap();
+        let body = [0u8; 900];
+        let mut sent = 0;
+        while lock(&relay.inbound_drops).total() == 0 {
+            relay.deliver_on(&a, "client", &body);
+            sent += 1;
+            assert!(sent < 100_000, "audio channel never filled");
+        }
+        // Further writes keep counting drops.
+        for _ in 0..5 {
+            relay.deliver_on(&a, "client", &body);
+        }
+        assert_eq!(lock(&relay.inbound_drops).total(), 6);
+    }
 }

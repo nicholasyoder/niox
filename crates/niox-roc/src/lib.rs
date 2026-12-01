@@ -35,15 +35,18 @@
 //! feedback packets.
 //!
 //! Roc's own log messages are forwarded to `tracing` under the `roc`
-//! target.
+//! target, with glitch and drop events (late packets, unrecovered FEC loss,
+//! latency-tuner excursions, and watchdog timeouts/dropouts) promoted to
+//! rate-limited warnings.
 
-#![allow(unsafe_code)] // FFI to libroc; every call is in this file.
+#![allow(unsafe_code)] // FFI to libroc.
 
+mod log;
 mod sys;
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Why a libroc call failed. libroc reports failure as a bare negative
@@ -260,7 +263,7 @@ impl Context {
     /// Opens a context whose packets are at most `max_packet` bytes.
     /// Encoders must be configured so every packet fits.
     pub fn new(max_packet: usize) -> Result<Self, Error> {
-        init_logging();
+        log::init();
         let config = sys::roc_context_config {
             max_packet_size: u32::try_from(max_packet)
                 .map_err(|_| Error::Config("max_packet is too large"))?,
@@ -638,54 +641,6 @@ fn push_from(
         bytes_size: bytes.len(),
     };
     check(push(&packet), op)
-}
-
-/// Routes libroc's log to `tracing` (once per process), at a level
-/// matching tracing's current maximum.
-fn init_logging() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        use tracing::level_filters::LevelFilter;
-        let level = match LevelFilter::current() {
-            LevelFilter::TRACE => sys::ROC_LOG_TRACE,
-            LevelFilter::DEBUG => sys::ROC_LOG_DEBUG,
-            LevelFilter::INFO => sys::ROC_LOG_INFO,
-            LevelFilter::OFF => sys::ROC_LOG_NONE,
-            _ => sys::ROC_LOG_ERROR,
-        };
-        // SAFETY: log_handler matches roc_log_handler and is valid for the
-        // life of the process; it ignores the (null) argument.
-        unsafe {
-            sys::roc_log_set_level(level);
-            sys::roc_log_set_handler(Some(log_handler), ptr::null_mut());
-        }
-    });
-}
-
-unsafe extern "C" fn log_handler(message: *const sys::roc_log_message, _arg: *mut c_void) {
-    // SAFETY: libroc passes a valid message for the duration of the call.
-    let Some(message) = (unsafe { message.as_ref() }) else {
-        return;
-    };
-    let text = |s: *const std::ffi::c_char| {
-        if s.is_null() {
-            std::borrow::Cow::Borrowed("")
-        } else {
-            // SAFETY: libroc's strings are NUL-terminated and live for the
-            // call.
-            unsafe { CStr::from_ptr(s) }.to_string_lossy()
-        }
-    };
-    let module = text(message.module);
-    let body = text(message.text);
-    match message.level {
-        sys::ROC_LOG_ERROR => tracing::error!(target: "roc", %module, "{body}"),
-        sys::ROC_LOG_INFO => tracing::info!(target: "roc", %module, "{body}"),
-        sys::ROC_LOG_NOTE | sys::ROC_LOG_DEBUG => {
-            tracing::debug!(target: "roc", %module, "{body}");
-        }
-        _ => tracing::trace!(target: "roc", %module, "{body}"),
-    }
 }
 
 #[cfg(test)]
