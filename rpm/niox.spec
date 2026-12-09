@@ -174,6 +174,11 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/niox.svg
 
 %changelog
+* Wed Dec 09 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.2-1
+- Audio reliability (real-time PipeWire path, paced FEC, Speex resampler,
+  loss diagnostics), audio.latency_ms minimum raised to 50ms, and security
+  fixes (snow 0.10.2, serde_json 1.0.157).
+
 * Mon Nov 30 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.1-1
 - Skip a client in the keyboard/mouse focus cycle without disconnecting it
   (config, nioxctl, tray menu, and niox-settings).

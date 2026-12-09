@@ -5,6 +5,33 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
+## 0.3.2 — 2026-12-09
+
+Audio reliability and security fixes. The wire protocol is unchanged
+(transport version 4), so 0.3.2 works with 0.3.1, 0.3.0, and 0.2.2
+machines.
+
+- **Security**: snow 0.10.2 and curve25519-dalek 5 fix RUSTSEC-2026-0626
+  (a failed Noise handshake step didn't roll back the cipher state,
+  allowing an unauthenticated DoS and a possible leak of the encrypted
+  static key) and RUSTSEC-2026-0620 (scalar multiplication bug in
+  curve25519-dalek's AVX-512 backend).
+  serde_json 1.0.157 fixes RUSTSEC-2026-0650 (parsing untrusted JSON on
+  the control socket could overflow the stack), -0649, and -0659.
+- **Real-time audio path**: PipeWire callbacks run on PipeWire's RT data
+  thread behind lock-free ringbuffers and a dedicated audio worker, with
+  no locks, allocations, or syscalls on the hot path.
+- **Burst-loss recovery**: FEC blocks are sized to the latency target,
+  and source and repair packets are paced out instead of sent in bursts,
+  so short network fades stay recoverable.
+- **Resampling**: both ends pin Roc's Speex resampler, which measures
+  cleaner than Roc's builtin one at low latency targets.
+- **Diagnostics**: xruns, IPC drops, and network/FEC loss are logged at
+  warn, rate-limited, with drop counters.
+- **Config**: `audio.latency_ms` now ranges from 50 to 2000 (was 10 to
+  2000); below about 50ms streams underran constantly. A config with a
+  lower value is refused as out of range.
+
 ## 0.3.1 — 2026-11-30
 
 The wire protocol is unchanged (transport version 4), so 0.3.1 works
