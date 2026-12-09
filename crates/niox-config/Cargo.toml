@@ -18,7 +18,7 @@ blake2 = { version = "0.11.0", default-features = false }
 # getrandom and x25519-dalek (curve25519-dalek 5) are the versions snow
 # uses, so nioxd links one of each.
 getrandom = { version = "0.4.3", features = ["std"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2.0.21"
 toml = "1.2.3"
 # Edits keep the file's comments and layout. The toml_parser and
