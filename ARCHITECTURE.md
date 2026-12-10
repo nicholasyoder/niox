@@ -1024,8 +1024,8 @@ Held keys and buttons are released when a host disconnects (by the
 client loop), on `SIGTERM` or `SIGINT` and when any thread panics (the
 transport is stopped, then each host's playback dropped), and at
 startup: whatever `HIDSystemState`'s `CGEventSourceKeyState` and
-`ButtonState` report down (posted input should show there, since it's
-posted through a source of that state) is released before the transport
+`ButtonState` report down (posted input shows there, since it's posted
+through a source of that state) is released before the transport
 starts, for what a killed or crashed run left held. A key
 held on a real keyboard at that moment is released too. Untrusted at
 startup, it warns with the path of the binary to add in the
@@ -1089,8 +1089,8 @@ example, driven from Terminal on macOS 27 with two displays:
   points per detent, and all four directions scroll. Posted scrolls
   arrive as non-continuous with no phase, unlike a trackpad's phased,
   continuous events, and apps scroll by them normally. The horizontal
-  direction is NKMS's, which works as expected there. Confirm it end to
-  end once the client is built.
+  direction is NKMS's, which works as expected there, and end to end
+  from a Linux host.
 - **Motion and clamping.** Motion is accumulated per frame and posted as
   one `MouseMoved` (or `*MouseDragged` with a button held) at the
   current location plus the delta. The target is clamped to the active
@@ -1126,6 +1126,14 @@ example, driven from Terminal on macOS 27 with two displays:
   `NSLocalNetworkUsageDescription`. Signing with a stable identity, which
   Apple's DTS advice points to, wasn't possible there. Until that's
   verified elsewhere, the client runs from Terminal, as NKMS does.
+- **End to end.** `niox-mac run` from Terminal, driven by a Linux
+  host: typing, modifiers, autorepeat, clicks, drags, double- and
+  triple-clicks, scrolling both ways, clamping at every display edge, a
+  host touchpad not blocking focus, Command-click and Control-scroll,
+  Shift held while the other Shift key is released, and held input
+  released on host disconnect and, after `kill -9`, at the next start.
+  Every event is posted from the transport's driver thread, not the one
+  that started the process.
 - **Not verified:** a locked screen and sleep/wake (not needed for
   parity), and other-button drags.
 

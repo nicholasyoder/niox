@@ -87,25 +87,7 @@ secondary target.
 - [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
 - [x] **macOS desktop spike** — Quartz posting verified at NKMS parity, plus permission, display, and Local Network behaviour, with the `quartz-probe` example; findings in ARCHITECTURE.md.
 - [x] **KM: macOS Quartz playback** — a `Playback` trait drives uinput and Quartz alike from nioxd's client loop; the evdev→Quartz translation is platform-independent and tested on Linux, only posting is macOS-only; macOS clippy added to the checks.
-- [ ] **macOS KM client** — a new binary crate, a single user-level
-  process (no root service, no `niox-ipc`, no `niox-session`):
-  `niox-config` with a macOS path
-  (`~/Library/Application Support/niox/niox.toml`), a CLI to create
-  this machine's key, print its public key, and add the host peer
-  (there's no `niox-settings` here), `niox-transport` wired to the
-  shared client loop, held keys and buttons released on host
-  disconnect, `SIGTERM`, and on startup (after a crash), logging to
-  stderr, and a LaunchAgent (`RunAtLoad`, `KeepAlive`,
-  `ProcessType=Interactive`) for login autostart. Untrusted at
-  startup, it says which binary to add in the Accessibility pane.
-  Config changes apply on restart (`launchctl kickstart -k`). Verify
-  end-to-end from a Linux host: typing, modifiers, autorepeat, clicks,
-  drags, double-clicks, scroll, clamping at the screen edges, a host
-  touchpad not blocking focus, and release on host disconnect. Also
-  what the spike didn't cover: Command-click and Control-scroll (mouse
-  and scroll events carry the modifier flags explicitly), Shift staying
-  on while the other Shift key is still held, and posting from the
-  transport's thread rather than the one that made the event source.
+- [x] **macOS KM client** — `niox-mac`: a user-level binary on the shared client loop (`niox-km`'s `Hosts`), with its own config CLI and LaunchAgent, releasing held input on disconnect, signals, and after a crash; verified end to end from a Linux host.
 - [ ] **macOS menu bar item** — NKMS parity for its applet: an
   accessory-policy status item showing whether the host is connected
   and focused, with on/off (`[niox] enabled`), a Settings item that
