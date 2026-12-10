@@ -1068,7 +1068,25 @@ launchd restarts it after a failure or crash (at most every 10 seconds),
 but Quit, `SIGTERM`, and `SIGINT` exit cleanly, and it stays stopped
 until the next login. `agent restart` is `launchctl kickstart -k`,
 which also starts it again after Quit, and `agent uninstall` boots it
-out and removes the plist.
+out and removes the plist. Installed from niox.app, the plist names the
+app's bundle id in `AssociatedBundleIdentifiers`, so Login Items shows
+it as niox.
+
+`./build.sh mac` packages it as `niox.app`, an accessory app
+(`LSUIElement`) with bundle id `io.github.nicholasyoder.niox` (the
+LaunchAgent's label), `NSLocalNetworkUsageDescription`, an icon
+rendered from `niox.svg`, and `niox-mac` as a universal binary
+(`lipo` of the aarch64 and x86_64 builds), zipped with `ditto`. With no
+subcommand `niox-mac` runs, so opening the app from Finder starts it.
+macOS ties the Accessibility and Local Network grants to the app's
+designated requirement, so builds are signed with one stable identity
+(`NIOX_SIGN_IDENTITY`): `tools/dev/mac-signing-identity.sh` makes a
+self-signed one. It needn't be trusted: codesign signs with it, and
+the requirement (`identifier … and certificate leaf = H"…"`) doesn't
+involve a chain, so it needs no admin rights or trust settings. An
+ad-hoc signature's requirement is its cdhash, which changes with every
+build, losing the grants. Not yet permitted at startup, the app calls
+`CGRequestPostEventAccess`, which lists it in the Accessibility pane.
 
 Playback posts `CGEvent`s through `objc2-core-graphics` 0.3, behind the
 same `Playback` trait nioxd's client loop drives uinput through.
@@ -1141,8 +1159,10 @@ example, driven from Terminal on macOS 27 with two displays:
   agree: both are true under Terminal's Accessibility grant and both
   false in a process VS Code spawns. Use `CGPreflightPostEventAccess`,
   since it checks posting itself. Whether a new grant takes effect
-  without a restart is unverified: the development Mac is MDM-managed
-  and doesn't offer the Accessibility pane.
+  without a restart is unverified. The development Mac is MDM-managed
+  and shows no Accessibility pane: the switch that granted niox.app
+  posting there is "Device control and Data access" in Privacy &
+  Security.
 - **Network.** Local Network privacy attributes a child process to its
   responsible app. Terminal is exempt, but VS Code's terminal isn't. A
   denied process's `send_to` succeeds, and the following `recv_from`
@@ -1152,9 +1172,10 @@ example, driven from Terminal on macOS 27 with two displays:
   answers `ECONNREFUSED`). On the managed Mac, a LaunchAgent was denied
   with no prompt, both as a bare ad-hoc-signed binary and as a minimal
   ad-hoc-signed `.app` with a bundle id and
-  `NSLocalNetworkUsageDescription`. Signing with a stable identity, which
-  Apple's DTS advice points to, wasn't possible there. Until that's
-  verified elsewhere, the client runs from Terminal, as NKMS does.
+  `NSLocalNetworkUsageDescription`. niox.app signed with a stable
+  self-signed identity gets the Local Network prompt when opened, and
+  once allowed it reaches the host opened from Finder, after an
+  upgrade signed with the same identity, and as the LaunchAgent.
 - **End to end.** `niox-mac run` from Terminal, driven by a Linux
   host: typing, modifiers, autorepeat, clicks, drags, double- and
   triple-clicks, scrolling both ways, clamping at every display edge, a

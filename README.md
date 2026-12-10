@@ -20,8 +20,8 @@ screen) and audio (each client's output mixed on the host, optionally
 following focus) are done, packaged as RPMs and
 `.deb`s, with a tray icon for switching focus and muting clients and a
 settings window for pairing and setup (or `nioxctl`, on a machine with
-no desktop). Linux only: Fedora is the primary target,
-Debian secondary, and macOS is deferred. See
+no desktop). Fedora is the primary target and Debian secondary; a Mac
+can be a keyboard/mouse client (see [macOS](#macos)). See
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design and
 [ROADMAP.md](ROADMAP.md) for progress.
 
@@ -38,6 +38,7 @@ A Cargo workspace; crates are added as the roadmap reaches them.
 - `crates/niox-ipc` -- local control channel (nioxd listens; niox-session and nioxctl connect)
 - `crates/niox-settings` -- egui settings window over the nioxd control socket
 - `crates/niox-config` -- shared TOML config
+- `crates/niox-mac` -- the macOS client (niox.app): keyboard/mouse playback and a menu bar item
 
 ## Development
 
@@ -122,6 +123,56 @@ without a login. The `audio` group gives it the sound card, which
 logind otherwise only gives the user logged in at the seat. If someone
 does log in at the host with niox-session running, the audio follows
 the active user.
+
+## macOS
+
+A Mac can be a client: it plays a Linux host's keyboard and mouse. It
+has no audio, clipboard, or host role, and it works only while you're
+logged in (not at the login screen). It's `niox.app`, a menu bar item
+with no Dock icon, for macOS 11 or later on Apple silicon or Intel.
+
+### Building
+
+On the Mac, with [rustup](https://rustup.rs) (it follows
+`rust-toolchain.toml`) and the Xcode command line tools:
+
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    tools/dev/mac-signing-identity.sh        # once; prints NIOX_SIGN_IDENTITY=…
+    NIOX_SIGN_IDENTITY=<that SHA-1> ./build.sh mac
+
+That writes `target/dist/niox.app` and a zip of it. macOS ties the
+Accessibility and Local Network permissions to the app's signature, so
+sign every build with the same identity: the script makes a
+self-signed one in your login keychain (no admin rights or trust
+changes needed). Keep it, or export it from Keychain Access to build
+on another Mac. Without `NIOX_SIGN_IDENTITY` the app is signed ad hoc,
+and every upgrade has to be allowed again.
+
+### Installing
+
+1. Copy `niox.app` to `/Applications` (or `~/Applications`). To
+   upgrade, quit niox from its menu, replace the app, and open it again.
+2. Pair it with the host. The app's binary is also its command line:
+
+       niox=/Applications/niox.app/Contents/MacOS/niox-mac
+       $niox pubkey                              # this Mac's public key
+       $niox add-host desk 192.168.1.20 <the host's key>
+
+   (`nioxctl pubkey` on the host gives its key.) On the host, add the
+   Mac with `nioxctl peer add mac --address <its address> --key <its
+   key> --role client`, or in niox-settings. The Mac's config is
+   `~/Library/Application Support/niox/niox.toml`; "Settings…" in the
+   menu opens it in a text editor.
+3. Open niox.app. macOS asks to let niox find devices on the local
+   network: allow it. It also lists niox under System Settings > Privacy
+   & Security > Accessibility, switched off: switch it on (a
+   managed Mac may name or place this setting differently). Until it's
+   on, the menu has an "Allow niox in Accessibility…" item.
+4. To start it at login: `$niox agent install`. That installs a
+   LaunchAgent for the app and starts it, so quit any copy opened by
+   hand first. Quit from the menu stops it until the next login;
+   `$niox agent restart` starts it again and `$niox agent uninstall`
+   removes it. It logs to `~/Library/Logs/niox-mac.log`.
 
 ## License
 

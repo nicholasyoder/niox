@@ -77,9 +77,12 @@ fn run_logged(path: &Path) -> anyhow::Result<()> {
         }
     } else {
         warn!(
-            "posting input isn't permitted yet: add {} in System Settings > Privacy & Security > Accessibility",
-            exe_name()
+            "posting input isn't permitted yet: allow {} in System Settings > Privacy & Security > Accessibility",
+            grantee()
         );
+        // Lists the app there (switched off) and shows macOS's alert
+        // leading to it, the first time.
+        QuartzPlayback::request();
     }
 
     let ns_app = NSApplication::sharedApplication(mtm);
@@ -414,10 +417,16 @@ fn hosts_list(config: &Config) -> String {
     names.join(", ")
 }
 
-fn exe_name() -> String {
-    std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "niox-mac".into())
+/// What to allow in the Accessibility pane: niox.app, or the binary when
+/// it isn't run from the app.
+fn grantee() -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "niox-mac".into();
+    };
+    crate::agent::app_bundle(&exe)
+        .unwrap_or(&exe)
+        .display()
+        .to_string()
 }
 
 fn init_logging() {

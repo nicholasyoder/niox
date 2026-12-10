@@ -137,10 +137,7 @@ impl MenuBar {
             menu.addItem(&self.item(line, None));
         }
         if !permitted {
-            menu.addItem(&self.item(
-                "Allow niox-mac in Accessibility…",
-                Some(sel!(accessibility:)),
-            ));
+            menu.addItem(&self.item("Allow niox in Accessibility…", Some(sel!(accessibility:))));
         }
         menu.addItem(&NSMenuItem::separatorItem(self.mtm));
         let toggle = self.item("niox enabled", Some(sel!(toggle:)));

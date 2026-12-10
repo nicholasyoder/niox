@@ -7,7 +7,7 @@ use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource,
     CGEventSourceStateID, CGEventTapLocation, CGEventType, CGGetActiveDisplayList, CGMainDisplayID,
-    CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
+    CGMouseButton, CGPreflightPostEventAccess, CGRequestPostEventAccess, CGScrollEventUnit,
 };
 
 use super::{Action, DisplayBounds, Modifiers, MouseButton, Rect, Translator};
@@ -63,6 +63,14 @@ impl QuartzPlayback {
     /// grant).
     pub fn permitted() -> bool {
         CGPreflightPostEventAccess()
+    }
+
+    /// Asks for the Accessibility grant if this process hasn't got it:
+    /// the first time, macOS adds the app to the Accessibility list
+    /// (switched off) and shows an alert leading there. Returns whether
+    /// posting is permitted now.
+    pub fn request() -> bool {
+        CGRequestPostEventAccess()
     }
 
     /// Releases every key and button the HID system state has down, for

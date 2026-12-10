@@ -33,14 +33,15 @@ struct Args {
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
 
+    /// What to do; `run` if none, as when niox.app is opened.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Show the menu bar item, connect to the configured hosts, and play
-    /// their keyboard and mouse (logs to stderr).
+    /// their keyboard and mouse (logs to stderr). The default.
     Run,
     /// Print this Mac's public key, creating the config and its key
     /// first if there's none.
@@ -78,7 +79,7 @@ fn main() -> ExitCode {
     let args = Args::parse();
     let result = home().and_then(|home| {
         let path = args.config.unwrap_or_else(|| niox_config::mac_path(&home));
-        dispatch(args.command, &home, path)
+        dispatch(args.command.unwrap_or(Command::Run), &home, path)
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

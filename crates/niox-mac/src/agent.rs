@@ -5,7 +5,8 @@
 //! bar item, a clean exit, which lasts until the next login; and `ProcessType=Interactive` keeps
 //! it out of App Nap and background throttling, since it's on the input
 //! path. Its stderr, which is all it logs to, goes to a file in
-//! `~/Library/Logs`.
+//! `~/Library/Logs`. Installed from niox.app, the agent names the app's
+//! bundle id, so System Settings' Login Items lists it as niox.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,21 @@ use std::process::Command;
 
 use anyhow::Context as _;
 
-/// The agent's launchd label, also its plist's name.
+/// The agent's launchd label, also its plist's name, and niox.app's
+/// bundle id.
 pub const LABEL: &str = "io.github.nicholasyoder.niox";
+
+/// The `.app` bundle `exe` is the executable of
+/// (`<bundle>.app/Contents/MacOS/<exe>`), if it is.
+pub fn app_bundle(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then_some(bundle)
+}
 
 #[derive(Debug)]
 pub struct Agent {
@@ -72,6 +86,14 @@ impl Agent {
 
 /// The agent's plist.
 fn plist(exe: &Path, config: &Path, log: &Path) -> String {
+    // Only an app's executable has a bundle id to name.
+    let associated = if app_bundle(exe).is_some() {
+        format!(
+            "    <key>AssociatedBundleIdentifiers</key>\n    <array>\n        <string>{LABEL}</string>\n    </array>\n"
+        )
+    } else {
+        String::new()
+    };
     let [exe, config, log] = [exe, config, log].map(|p| escape(&p.to_string_lossy()));
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -98,7 +120,7 @@ fn plist(exe: &Path, config: &Path, log: &Path) -> String {
     <string>Interactive</string>
     <key>StandardErrorPath</key>
     <string>{log}</string>
-</dict>
+{associated}</dict>
 </plist>
 "#
     )
@@ -160,6 +182,36 @@ mod tests {
         ));
         assert!(text.contains("<string>Interactive</string>"));
         assert!(!text.contains("a&b"));
+        assert!(!text.contains("AssociatedBundleIdentifiers"));
+    }
+
+    #[test]
+    fn plist_from_the_app_names_its_bundle() {
+        let text = plist(
+            Path::new("/Applications/niox.app/Contents/MacOS/niox-mac"),
+            Path::new("/Users/me/Library/Application Support/niox/niox.toml"),
+            Path::new("/Users/me/Library/Logs/niox-mac.log"),
+        );
+        assert!(text.contains(
+            "<key>AssociatedBundleIdentifiers</key>\n    <array>\n        <string>io.github.nicholasyoder.niox</string>\n    </array>\n</dict>"
+        ));
+    }
+
+    #[test]
+    fn app_bundle_only_for_an_apps_executable() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/niox.app/Contents/MacOS/niox-mac")),
+            Some(Path::new("/Applications/niox.app"))
+        );
+        for exe in [
+            "/Users/me/niox/target/release/niox-mac",
+            "/Applications/niox.app/Contents/Resources/niox-mac",
+            "/Applications/niox/Contents/MacOS/niox-mac",
+            "niox-mac",
+            "/",
+        ] {
+            assert_eq!(app_bundle(Path::new(exe)), None, "{exe}");
+        }
     }
 
     #[test]
