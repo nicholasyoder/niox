@@ -146,7 +146,10 @@ sign every build with the same identity: the script makes a
 self-signed one in your login keychain (no admin rights or trust
 changes needed). Keep it, or export it from Keychain Access to build
 on another Mac. Without `NIOX_SIGN_IDENTITY` the app is signed ad hoc,
-and every upgrade has to be allowed again.
+and every upgrade has to be allowed again. After a change of identity,
+the old Accessibility entry stays switched on but no longer applies:
+clear it with `tccutil reset All io.github.nicholasyoder.niox` (with the
+app installed), then allow the app again.
 
 ### Installing
 
@@ -166,8 +169,11 @@ and every upgrade has to be allowed again.
 3. Open niox.app. macOS asks to let niox find devices on the local
    network: allow it. It also lists niox under System Settings > Privacy
    & Security > Accessibility, switched off: switch it on (a
-   managed Mac may name or place this setting differently). Until it's
-   on, the menu has an "Allow niox in Accessibility…" item.
+   managed Mac may name or place this setting differently), then quit
+   niox from its menu and open it again, since the grant applies only
+   to a new process. Until then the menu has an "Allow niox in
+   Accessibility, then reopen it…" item, and the host lists the Mac as
+   connecting but can't give it focus.
 4. To start it at login: `$niox agent install`. That installs a
    LaunchAgent for the app and starts it, so quit any copy opened by
    hand first. Quit from the menu stops it until the next login;

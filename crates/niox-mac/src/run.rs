@@ -77,7 +77,7 @@ fn run_logged(path: &Path) -> anyhow::Result<()> {
         }
     } else {
         warn!(
-            "posting input isn't permitted yet: allow {} in System Settings > Privacy & Security > Accessibility",
+            "posting input isn't permitted yet: allow {} in System Settings > Privacy & Security > Accessibility, then restart it",
             grantee()
         );
         // Lists the app there (switched off) and shows macOS's alert

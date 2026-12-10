@@ -1054,9 +1054,11 @@ startup: whatever `HIDSystemState`'s `CGEventSourceKeyState` and
 through a source of that state) is released before the transport
 starts, for what a killed or crashed run left held. A key
 held on a real keyboard at that moment is released too. Untrusted at
-startup, it warns with the path of the binary to add in the
-Accessibility pane, and keeps running: creating a class fails until the
-grant, and the host's resend retries it.
+startup, it warns with the path of the app (or binary) to allow in the
+Accessibility pane, and keeps running: creating a class fails, so the
+host keeps it out of the focus cycle. A grant reaches only a new
+process, so niox is reopened after it, and the host's resend then
+creates the classes.
 
 `niox-mac agent install` writes a LaunchAgent
 (`~/Library/LaunchAgents/io.github.nicholasyoder.niox.plist`) for the
@@ -1158,11 +1160,13 @@ example, driven from Terminal on macOS 27 with two displays:
 - **Permission.** `CGPreflightPostEventAccess` and `AXIsProcessTrusted`
   agree: both are true under Terminal's Accessibility grant and both
   false in a process VS Code spawns. Use `CGPreflightPostEventAccess`,
-  since it checks posting itself. Whether a new grant takes effect
-  without a restart is unverified. The development Mac is MDM-managed
-  and shows no Accessibility pane: the switch that granted niox.app
-  posting there is "Device control and Data access" in Privacy &
-  Security.
+  since it checks posting itself. A new grant doesn't reach a running
+  process: niox.app stayed unpermitted until reopened. The development
+  Mac is MDM-managed and shows no Accessibility pane: the switch that
+  granted niox.app posting there is "Device control and Data access" in
+  Privacy & Security. A grant made for one signing identity stayed
+  switched on there for a build signed with another, without applying,
+  until `tccutil reset All <bundle id>` cleared it.
 - **Network.** Local Network privacy attributes a child process to its
   responsible app. Terminal is exempt, but VS Code's terminal isn't. A
   denied process's `send_to` succeeds, and the following `recv_from`
