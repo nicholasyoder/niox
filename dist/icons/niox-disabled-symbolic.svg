@@ -5,8 +5,8 @@
    .ColorScheme-Highlight { color:#3daee9; }
   </style>
  </defs>
- <g opacity="0.55">
+ <g opacity="0.4">
  <path class="ColorScheme-Text" style="fill:currentColor" fill-rule="evenodd" d="M 8,0.5 A 7.5,7.5 0 1 0 8,15.5 A 7.5,7.5 0 1 0 8,0.5 Z M 8,1.9000000000000004 A 6.1,6.1 0 1 1 8,14.1 A 6.1,6.1 0 1 1 8,1.9000000000000004 Z"/>
- <path class="ColorScheme-Text" style="fill:currentColor" d="M 4.19,12.95 L 12.95,3.05 L 11.81,4.19 L 3.05,11.81 Z"/>
+ <path class="ColorScheme-Text" style="fill:currentColor" d="M 8.650,12.800 L 7.350,12.800 L 7.350,7.350 L 8.650,7.350 Z M 3.518,6.163 L 4.168,5.037 L 8.888,7.762 L 8.238,8.888 Z M 11.832,5.037 L 12.482,6.163 L 7.762,8.888 L 7.112,7.762 Z"/>
  </g>
 </svg>

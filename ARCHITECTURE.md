@@ -773,8 +773,9 @@ user session.
   keyboard and mouse in use drive this machine (its own, with focus here
   rather than on a client, or a host's with its focus here), and
   `niox-offline-symbolic` while nioxd can't be reached, and
-  `niox-disabled-symbolic` (the ring slashed, no arrows) while niox is
-  turned off (state icons, not overlays, since Plasma draws a themed
+  `niox-disabled-symbolic` (the arrows' shafts without their heads,
+  faint) while niox is turned off (state icons, not overlays, since
+  Plasma draws a themed
   icon without its overlay); the tooltip says where focus is, or that
   niox is off. Its menu switches focus, toggles per-client focus-cycle
   skip (a `set_peer` edit), mutes clients (runtime state in

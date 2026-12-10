@@ -9,8 +9,8 @@ niox-focused-symbolic.svg (the arrows in the palette's highlight color,
 through the stylesheet's ColorScheme-Highlight class) while the keyboard and
 mouse in use drive this machine, and
 niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached, and
-niox-disabled-symbolic.svg (the ring slashed, no arrows) while niox is
-turned off.
+niox-disabled-symbolic.svg (the arrows' shafts only, without their
+heads, and faint) while niox is turned off.
 Edit this script, not the SVGs, and rerun it.
 """
 import colorsys, math, os, sys
@@ -31,12 +31,20 @@ def circ(c, r, sweep=0):
     return f"M {c},{c-r} A {r},{r} 0 1 {sweep} {c},{c+r} A {r},{r} 0 1 {sweep} {c},{c-r} Z"
 def arrows(c, *a):
     return " ".join(arrow(c,*a,ang) for ang in (180,-SPREAD,SPREAD))
+def spokes(c, tip, shaft_w, ang):
+    # an arrow's shaft alone, flat-ended near where its head would start
+    s = shaft_w/2
+    pts = [(-s,-tip),(s,-tip),(s,s),(-s,s)]
+    a = math.radians(ang)
+    return "M " + " L ".join(f"{c+x*math.cos(a)-y*math.sin(a):.3f},{c+x*math.sin(a)+y*math.cos(a):.3f}" for x,y in pts) + " Z"
+def blunt(c, *a):
+    return " ".join(spokes(c,*a,ang) for ang in (180,-SPREAD,SPREAD))
 def style(role):
     return f'class="ColorScheme-{role}" style="fill:currentColor"'
 def symbolic(name, opacity=1, arrow_role="Text", disabled=False):
     # arrow_role: the stylesheet class the arrows take their color from
     if disabled:
-        mark = f''' <path {style("Text")} d="M 4.19,12.95 L 12.95,3.05 L 11.81,4.19 L 3.05,11.81 Z"/>'''
+        mark = f''' <path {style("Text")} d="{blunt(8,4.8,1.3)}"/>'''
     else:
         mark = f''' <path {style(arrow_role)} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
     body = f''' <path {style("Text")} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>
@@ -56,7 +64,7 @@ def symbolic(name, opacity=1, arrow_role="Text", disabled=False):
 symbolic("niox-symbolic.svg")
 symbolic("niox-focused-symbolic.svg", arrow_role="Highlight")
 symbolic("niox-offline-symbolic.svg", opacity=0.4)
-symbolic("niox-disabled-symbolic.svg", opacity=0.55, disabled=True)
+symbolic("niox-disabled-symbolic.svg", opacity=0.4, disabled=True)
 # app icon: ring HSL(220,100,30), disk HSL(220,100,85), black arrows; ring lit from the top left, disk the opposite way so it looks inset
 open(f"{out}/niox.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" version="1.1">
  <defs>

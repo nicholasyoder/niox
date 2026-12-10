@@ -38,7 +38,8 @@ const ICON: &str = "niox-symbolic";
 const ICON_FOCUSED: &str = "niox-focused-symbolic";
 /// While nioxd can't be reached: faint.
 const ICON_OFFLINE: &str = "niox-offline-symbolic";
-/// While nioxd is on but niox is turned off: the ring slashed, no arrows.
+/// While nioxd is on but niox is turned off: the arrows' shafts without
+/// their heads, faint like the offline one.
 const ICON_DISABLED: &str = "niox-disabled-symbolic";
 
 /// What the tray shows.
