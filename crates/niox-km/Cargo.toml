@@ -15,13 +15,13 @@ workspace = true
 niox-config.workspace = true
 niox-transport.workspace = true
 thiserror = "2.0.21"
+tracing = "0.1.44"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 evdev = "0.13.2"
 # The same nix evdev uses, for poll(2), the uevent socket, and the one
 # ioctl evdev doesn't wrap (EVIOCGMTSLOTS).
 nix = { version = "0.29", features = ["ioctl", "poll", "socket"] }
-tracing = "0.1.44"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3.2"

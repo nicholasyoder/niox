@@ -2276,6 +2276,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "niox-mac"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "niox-config",
+ "niox-km",
+ "niox-transport",
+ "signal-hook",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "niox-roc"
 version = "0.3.2"
 dependencies = [

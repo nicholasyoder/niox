@@ -4,8 +4,9 @@
 //! Every peer is handled by the role the config gives it. For peers with
 //! role `client`, this machine is the host ([`host`]): it grabs its
 //! keyboards and mice and sends them to whichever client has focus. For
-//! peers with role `host`, this machine is their client ([`client`]): it
-//! plays what each sends into a virtual device. A machine can be both.
+//! peers with role `host`, this machine is their client
+//! ([`niox_km::Hosts`]): it plays what each sends into a virtual device. A
+//! machine can be both.
 //!
 //! The hot paths stay on one thread each, with no channel hop: a capture
 //! thread runs read → hotkey/focus → encrypt → send, and the transport's
@@ -41,9 +42,11 @@
 //! last two, so nothing may hold them while waiting on the transport
 //! (adding or removing a peer, or dropping the endpoint).
 
-mod client;
 mod host;
 mod reload;
+
+/// Every host driving this machine, played into uinput.
+type Hosts = niox_km::Hosts<UinputPlayback>;
 
 use std::collections::HashMap;
 use std::net::UdpSocket;
@@ -53,12 +56,10 @@ use anyhow::Context as _;
 use niox_config::{Config, Role};
 use niox_ipc::protocol::PROTOCOL_VERSION;
 use niox_ipc::{self as ipc, PeerStatus, Publisher, Status};
-use niox_km::device::Stop;
-use niox_km::{Message, Target};
-use niox_transport::{
-    Endpoint, EndpointConfig, Event, Handle, PeerId, PeerSpec, SendError, Subsystem,
-};
-use tracing::{debug, error, info};
+use niox_km::device::{Stop, UinputPlayback};
+use niox_km::{Target, send};
+use niox_transport::{Endpoint, EndpointConfig, Event, Handle, PeerId, PeerSpec, Subsystem};
+use tracing::{error, info};
 
 use crate::audio::Relay;
 
@@ -102,7 +103,7 @@ struct Router {
     peers: HashMap<PeerId, Routed>,
     /// Present while this machine hosts any clients.
     host: Option<Arc<Mutex<host::State>>>,
-    hosts: client::Hosts,
+    hosts: Hosts,
 }
 
 /// A configured peer, as the transport handler sees it.
@@ -136,7 +137,7 @@ pub struct Live<'a> {
     /// The transport id of each configured peer, in config order.
     ids: &'a [PeerId],
     host: Option<&'a host::Host>,
-    hosts: &'a client::Hosts,
+    hosts: &'a Hosts,
 }
 
 /// The status nioxd publishes for `config`. Without `live` (before KM
@@ -431,7 +432,7 @@ impl Running {
         let router = Arc::new(Mutex::new(Router {
             peers: routes(&ids, &config),
             host: None,
-            hosts: client::Hosts::default(),
+            hosts: Hosts::default(),
         }));
         lock(&router)
             .hosts
@@ -612,13 +613,13 @@ impl Running {
     }
 
     /// [`Running::publish`] with the router already locked.
-    fn publish_with(&self, publisher: &Publisher, hosts: &client::Hosts) {
+    fn publish_with(&self, publisher: &Publisher, hosts: &Hosts) {
         let status = self.status(hosts);
         publisher.update(|s| *s = status);
     }
 
     /// The full status, as of now.
-    fn status(&self, hosts: &client::Hosts) -> Status {
+    fn status(&self, hosts: &Hosts) -> Status {
         let handle = self.endpoint.handle();
         let live = Live {
             handle: &handle,
@@ -769,26 +770,6 @@ fn hotkey_str(hotkey: niox_config::Hotkey) -> String {
     match hotkey.key2 {
         Some(key2) => format!("[{}, {key2}]", hotkey.key1),
         None => format!("[{}]", hotkey.key1),
-    }
-}
-
-/// Encodes and sends a KM message. Failures are logged at debug level
-/// only: a peer that can't be reached is about to be declared down, and
-/// per-frame warnings would flood the log until then.
-fn send(handle: &Handle, buf: &mut Vec<u8>, peer: PeerId, message: &Message) {
-    buf.clear();
-    if let Err(e) = message.encode(buf) {
-        error!(peer = %handle.peer_name(peer), "encoding a KM message: {e}");
-        return;
-    }
-    match handle.send(peer, Subsystem::Km, buf) {
-        Ok(()) => {}
-        Err(SendError::NotConnected) => {}
-        Err(e) => debug!(
-            peer = %handle.peer_name(peer),
-            "sending a KM message: {:#}",
-            anyhow::Error::from(e)
-        ),
     }
 }
 

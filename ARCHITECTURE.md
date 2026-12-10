@@ -431,8 +431,9 @@ user session.
     frames reach a client in sequence order. On the client, the transport
     driver thread runs receive → decrypt → uinput write. That write goes
     through `niox-km`'s `Playback` trait (create, remove, and play into
-    one class's device), so the same client loop drives uinput
-    (`UinputPlayback`) and Quartz on macOS (`QuartzPlayback`). On an orderly
+    one class's device), so the same client loop (`niox-km`'s `Hosts`)
+    drives uinput in nioxd (`UinputPlayback`) and Quartz in niox-mac
+    (`QuartzPlayback`). On an orderly
     stop the host first releases whatever is held on the focused client.
   - *Cleanup.* The kernel drops a grab and destroys a uinput device
     when its descriptor closes, so any process exit (even `SIGKILL`)
@@ -830,7 +831,8 @@ niox/
     nioxd/             # bin: privileged system service — config owner, KM capture/send/receive/uinput
     niox-session/      # bin: user-session process — audio, clipboard, tray icon
     nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits, hotkey capture)
-    niox-km/           # evdev/uinput capture + virtual input, Quartz playback, hotkey/focus logic
+    niox-km/           # evdev/uinput capture + virtual input, Quartz playback, hotkey/focus logic, the client loop
+    niox-mac/          # bin: macOS client — KM playback only, its own config CLI and LaunchAgent
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
     niox-clipboard/    # clipboard protocol, reliable SACK transfer, Wayland/portal/X11 backends
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)
@@ -1003,6 +1005,41 @@ so macOS builds use `-p`. The toolchain comes from `rustup`
 (Homebrew's `rustup` formula is keg-only:
 `/opt/homebrew/opt/rustup/bin` goes on `PATH`), which honours
 `rust-toolchain.toml`.
+
+The client is `niox-mac`, run as the logged-in user. Its config lives
+at `~/Library/Application Support/niox/niox.toml`, written on first run
+with a fresh identity and only the settings it reads (`[niox] enabled`,
+`[transport] port`, and its hosts). With no `niox-settings` or control
+socket, the binary edits it itself: `niox-mac pubkey` prints this Mac's
+public key (creating the config if there's none), and `add-host` and
+`remove-host` change its hosts through `niox-config`'s `edit`, as nioxd
+does. The config is read once, at startup, so a change applies on
+restart. Peers with role `client` are ignored with a warning. `niox-mac
+run` wires `niox-transport` to the same client loop nioxd uses
+(`niox-km`'s `Hosts`), on the transport's driver thread, and logs to
+stderr. While `[niox] enabled` is false it starts no transport and
+waits to be stopped.
+
+Held keys and buttons are released when a host disconnects (by the
+client loop), on `SIGTERM` or `SIGINT` and when any thread panics (the
+transport is stopped, then each host's playback dropped), and at
+startup: whatever `HIDSystemState`'s `CGEventSourceKeyState` and
+`ButtonState` report down (posted input should show there, since it's
+posted through a source of that state) is released before the transport
+starts, for what a killed or crashed run left held. A key
+held on a real keyboard at that moment is released too. Untrusted at
+startup, it warns with the path of the binary to add in the
+Accessibility pane, and keeps running: creating a class fails until the
+grant, and the host's resend retries it.
+
+`niox-mac agent install` writes a LaunchAgent
+(`~/Library/LaunchAgents/io.github.nicholasyoder.niox.plist`) for the
+running binary and its config, with `RunAtLoad`, `KeepAlive` (launchd
+restarts it after an exit or crash, at most every 10 seconds), and
+`ProcessType=Interactive` (no App Nap or background throttling on the
+input path), logging to `~/Library/Logs/niox-mac.log`, and bootstraps it
+into the user's GUI domain. `agent restart` is `launchctl kickstart -k`,
+and `agent uninstall` boots it out and removes the plist.
 
 Playback posts `CGEvent`s through `objc2-core-graphics` 0.3, behind the
 same `Playback` trait nioxd's client loop drives uinput through.

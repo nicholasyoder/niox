@@ -23,6 +23,8 @@
 //!   that haven't changed).
 //! - [`HostKm`] and [`ClientKm`]: the two ends of the protocol, built from
 //!   the above, including the acknowledged capabilities exchange.
+//! - [`Hosts`]: the client loop, shared by nioxd and niox-mac: each host's
+//!   [`ClientKm`] wired to the transport and a [`Playback`].
 //! - [`Playback`]: what a client plays frames into, one device per class:
 //!   uinput on Linux ([`device::UinputPlayback`]), Quartz events on macOS.
 //! - [`quartz`]: translating frames into Quartz events, NKMS's way. Only
@@ -41,6 +43,7 @@ mod event;
 mod focus;
 mod held;
 mod host;
+mod hosts;
 mod hotkey;
 mod playback;
 pub mod quartz;
@@ -58,6 +61,7 @@ pub use host::{
     CAPS_RESEND_INITIAL, CAPS_RESEND_MAX, CapabilitiesTooLarge, HostKm, HostOutput,
     UnexpectedMessage,
 };
+pub use hosts::{Hosts, send};
 pub use hotkey::{Decision, Switcher};
 pub use playback::Playback;
 pub use wire::{MAX_FRAME_EVENTS, Message, WireError};

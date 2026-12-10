@@ -26,7 +26,7 @@ The last line checks the macOS client's code from Linux: clippy for
 `aarch64-apple-darwin` on the crates that build for macOS, in a podman
 container, since Fedora's Rust has no macOS target. On a Mac, run that
 clippy directly (`cargo clippy -p niox-config -p niox-transport -p
-niox-km --all-targets -- -D warnings`).
+niox-km -p niox-mac --all-targets -- -D warnings`).
 
 Building the workspace needs `roc-toolkit-devel`, `pipewire-devel`, and
 `clang-devel` (libroc for `niox-roc`, libpipewire for `niox-audio`,

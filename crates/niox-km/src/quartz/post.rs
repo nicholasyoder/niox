@@ -10,7 +10,7 @@ use objc2_core_graphics::{
     CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
 };
 
-use super::{Action, DisplayBounds, MouseButton, Rect, Translator};
+use super::{Action, DisplayBounds, Modifiers, MouseButton, Rect, Translator};
 use crate::caps::Capabilities;
 use crate::class::DeviceClass;
 use crate::event::InputEvent;
@@ -63,6 +63,52 @@ impl QuartzPlayback {
     /// grant).
     pub fn permitted() -> bool {
         CGPreflightPostEventAccess()
+    }
+
+    /// Releases every key and button the HID system state has down, for
+    /// input a previous run left held when it crashed or was killed.
+    /// Returns how many it released. A key held on a real keyboard right
+    /// now is released too, so call it only at startup.
+    pub fn release_stuck() -> Result<usize, QuartzError> {
+        if !Self::permitted() {
+            return Err(QuartzError::NotPermitted);
+        }
+        let mut poster = Poster::new()?;
+        let state = CGEventSourceStateID::HIDSystemState;
+        let flags = Modifiers::NONE;
+        let mut stuck = Vec::new();
+        // Every kVK is below 0x7F. Caps Lock (57) and Fn (63) are never
+        // posted, and modifiers are released after the keys.
+        for key in (0..0x7F).filter(|k| !(54..=63).contains(k)) {
+            if CGEventSource::key_state(state, key) {
+                stuck.push(Action::Key {
+                    key,
+                    down: false,
+                    flags,
+                });
+            }
+        }
+        for key in [54, 55, 56, 58, 59, 60, 61, 62] {
+            if CGEventSource::key_state(state, key) {
+                stuck.push(Action::Modifier { key, flags });
+            }
+        }
+        // The buttons played: `BTN_LEFT` through `BTN_TASK`.
+        for button in 0..8 {
+            if CGEventSource::button_state(state, CGMouseButton(button.into())) {
+                stuck.push(Action::Button {
+                    button: MouseButton(button),
+                    down: false,
+                    clicks: 1,
+                    flags,
+                });
+            }
+        }
+        let now = Instant::now();
+        for &action in &stuck {
+            poster.post(action, now);
+        }
+        Ok(stuck.len())
     }
 
     fn post_actions(&mut self, now: Instant) {

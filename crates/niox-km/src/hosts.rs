@@ -1,15 +1,19 @@
-//! The client side: play what each host sends into its virtual devices,
-//! through any [`Playback`] (uinput here, Quartz on macOS). Everything
-//! here runs on the transport's driver thread.
+//! The client loop: play what each host sends into its virtual devices,
+//! through any [`Playback`] (uinput in nioxd, Quartz in niox-mac).
+//! Everything here runs on the transport's driver thread.
 
 use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
 
-use niox_km::device::UinputPlayback;
-use niox_km::{ClientKm, DeviceClass, InputEvent, Message, Playback};
-use niox_transport::{Event, Handle, PeerId};
+use niox_transport::{Event, Handle, PeerId, SendError, Subsystem};
 use tracing::{debug, error, info, warn};
 
-use super::send;
+use crate::class::DeviceClass;
+use crate::client::ClientKm;
+use crate::event::InputEvent;
+use crate::playback::Playback;
+use crate::wire::Message;
 
 /// One host driving this machine.
 #[derive(Debug, Default)]
@@ -21,9 +25,9 @@ struct FromHost<P> {
     playback: P,
 }
 
-/// Every peer whose role is `host`.
+/// Every peer whose role is `host`, each with its own [`Playback`].
 #[derive(Debug)]
-pub struct Hosts<P = UinputPlayback> {
+pub struct Hosts<P> {
     hosts: HashMap<PeerId, FromHost<P>>,
     buf: Vec<u8>,
 }
@@ -136,11 +140,7 @@ impl<P: Playback + Default> Hosts<P> {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    error!(
-                        host = %handle.peer_name(peer),
-                        "{:#}",
-                        anyhow::Error::from(e)
-                    );
+                    error!(host = %handle.peer_name(peer), "{}", Chain(&e));
                     // Forget the class without acknowledging, so the
                     // host's resend retries creating the device.
                     host.km.forget(class);
@@ -171,10 +171,40 @@ fn play<P: Playback>(
         return;
     }
     if let Err(e) = host.playback.play(class, events) {
-        warn!(
-            host = %handle.peer_name(peer),
-            "{:#}",
-            anyhow::Error::from(e)
-        );
+        warn!(host = %handle.peer_name(peer), "{}", Chain(&e));
+    }
+}
+
+/// Encodes and sends a KM message, reusing `buf`. Failures are logged at
+/// debug level only: a peer that can't be reached is about to be declared
+/// down, and per-frame warnings would flood the log until then.
+pub fn send(handle: &Handle, buf: &mut Vec<u8>, peer: PeerId, message: &Message) {
+    buf.clear();
+    if let Err(e) = message.encode(buf) {
+        error!(peer = %handle.peer_name(peer), "encoding a KM message: {e}");
+        return;
+    }
+    match handle.send(peer, Subsystem::Km, buf) {
+        Ok(()) | Err(SendError::NotConnected) => {}
+        Err(e) => debug!(
+            peer = %handle.peer_name(peer),
+            "sending a KM message: {}",
+            Chain(&e)
+        ),
+    }
+}
+
+/// An error and its sources, joined by `": "` (as anyhow's `{:#}`).
+struct Chain<'a>(&'a dyn Error);
+
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut source = self.0.source();
+        while let Some(e) = source {
+            write!(f, ": {e}")?;
+            source = e.source();
+        }
+        Ok(())
     }
 }

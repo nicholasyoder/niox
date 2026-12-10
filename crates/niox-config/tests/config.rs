@@ -11,8 +11,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use niox_config::{
-    Audio, AudioMode, ConfigError, DEFAULT_AUDIO_LATENCY, DEFAULT_HOTKEY, DEFAULT_PORT, Hotkey,
-    LoadError, Niox, PrivateKey, Role, load, parse, read,
+    Audio, AudioMode, ConfigError, DEFAULT_AUDIO_LATENCY, DEFAULT_HOTKEY, DEFAULT_PORT, Flavor,
+    Hotkey, LoadError, Niox, PrivateKey, Role, load, load_as, mac_path, parse, read,
 };
 
 fn mode(path: &Path) -> u32 {
@@ -96,6 +96,27 @@ fn first_run_writes_default_config_with_identity() {
         first.config.identity.public_key
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn first_run_on_a_mac_writes_its_own_default_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = mac_path(dir.path());
+    assert!(path.ends_with("Library/Application Support/niox/niox.toml"));
+
+    let first = load_as(&path, Flavor::Mac).unwrap();
+    assert!(first.created_identity);
+    assert_eq!(mode(&path), 0o600);
+    assert!(first.config.niox.enabled);
+    assert_eq!(first.config.transport.port, DEFAULT_PORT);
+    assert!(first.config.peers.is_empty());
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("niox-mac pubkey"), "{text}");
+    assert!(!text.contains("[audio]"), "{text}");
+
+    let second = load_as(&path, Flavor::Mac).unwrap();
+    assert!(!second.created_identity);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]

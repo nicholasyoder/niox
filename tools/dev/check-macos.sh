@@ -26,5 +26,5 @@ podman run --rm \
         rustup component add clippy >/dev/null 2>&1
         rustup target add aarch64-apple-darwin >/dev/null 2>&1
         cargo clippy --locked --target aarch64-apple-darwin \
-            -p niox-config -p niox-transport -p niox-km --all-targets -- -D warnings
+            -p niox-config -p niox-transport -p niox-km -p niox-mac --all-targets -- -D warnings
     '

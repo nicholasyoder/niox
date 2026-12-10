@@ -1,5 +1,5 @@
 //! niox's config file: one TOML file per machine, `/etc/niox/niox.toml`,
-//! owned by nioxd. It holds this machine's identity keypair, the peers it
+//! owned by nioxd (on a Mac, [`mac_path`], owned by niox-mac). It holds this machine's identity keypair, the peers it
 //! talks to, and per-subsystem settings. See ARCHITECTURE.md.
 //!
 //! [`load`] is the entry point at startup. It also handles first run: if
@@ -29,6 +29,22 @@ pub use key::{KEY_LEN, KeyError, PrivateKey, PublicKey};
 
 /// Where nioxd reads its config unless told otherwise (`--config`).
 pub const DEFAULT_PATH: &str = "/etc/niox/niox.toml";
+
+/// Where niox-mac reads its config, under the user's home directory:
+/// `~/Library/Application Support/niox/niox.toml`.
+pub fn mac_path(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/niox/niox.toml")
+}
+
+/// Which program owns a config, for the file [`load_as`] writes on first
+/// run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    /// nioxd's, with every setting.
+    Nioxd,
+    /// niox-mac's: a client only, so no hotkey or audio settings.
+    Mac,
+}
 
 /// Default UDP port, shared with NKMS.
 pub const DEFAULT_PORT: u16 = 4777;
@@ -260,6 +276,11 @@ pub struct Loaded {
 ///
 /// Use this only at startup; a running daemon reloads with [`read`].
 pub fn load(path: &Path) -> Result<Loaded, LoadError> {
+    load_as(path, Flavor::Nioxd)
+}
+
+/// [`load`], writing `flavor`'s default config on first run.
+pub fn load_as(path: &Path, flavor: Flavor) -> Result<Loaded, LoadError> {
     let config_err = |source| LoadError::Config {
         path: path.to_owned(),
         source,
@@ -289,8 +310,8 @@ pub fn load(path: &Path) -> Result<Loaded, LoadError> {
 
     let key = PrivateKey::generate().map_err(LoadError::Random)?;
     let text = match existing {
-        Some(text) => write::append_identity(&text, &key),
-        None => write::default_config(&key),
+        Some(text) => write::append_identity(&text, &key, flavor),
+        None => write::default_config(&key, flavor),
     };
     // Validates everything else in the file before it's touched.
     let config = parse(&text).map_err(config_err)?;
