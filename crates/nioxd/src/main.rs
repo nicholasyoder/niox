@@ -249,6 +249,7 @@ fn log_config(path: &std::path::Path, config: &Config) {
     info!(
         path = %path.display(),
         public_key = %config.identity.public_key,
+        enabled = config.niox.enabled,
         port = config.transport.port,
         peers = config.peers.len(),
         "config loaded"

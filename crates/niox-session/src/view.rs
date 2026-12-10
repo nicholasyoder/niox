@@ -9,8 +9,11 @@ use std::fmt;
 use niox_ipc::{AudioSettings, Event, PeerStatus, Role, Status, Target};
 
 /// nioxd's state, as far as niox-session cares.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
+    /// Whether this machine takes part at all (`[niox] enabled`). While
+    /// off there are no sessions and no audio, whatever else says.
+    pub enabled: bool,
     /// Where keyboard/mouse focus is; `None` when this machine hosts no
     /// clients.
     pub focus: Option<Target>,
@@ -18,6 +21,20 @@ pub struct View {
     pub peers: Vec<Peer>,
     /// The config's `[audio]` table.
     pub audio: AudioSettings,
+}
+
+impl Default for View {
+    /// Nothing heard from nioxd yet. On, so the first snapshot from an
+    /// on nioxd reports no spurious turn-on; while disconnected the
+    /// tray shows nioxd as unreachable instead of this view.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            focus: None,
+            peers: Vec::new(),
+            audio: AudioSettings::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,11 +77,14 @@ pub enum Change {
     Audio(bool),
     /// The audio settings changed (a reload).
     AudioSettings(AudioSettings),
+    /// niox itself was turned on or off.
+    Enabled(bool),
 }
 
 impl View {
     pub fn from_status(status: &Status) -> Self {
         Self {
+            enabled: status.enabled,
             focus: status.focus.clone(),
             peers: status.peers.iter().map(Peer::from_status).collect(),
             audio: status.audio,
@@ -133,6 +153,9 @@ impl Peer {
 /// a renamed peer is fine to treat as one removed and one added.
 fn diff(old: &View, new: &View) -> Vec<Change> {
     let mut changes = Vec::new();
+    if old.enabled != new.enabled {
+        changes.push(Change::Enabled(new.enabled));
+    }
     if old.focus != new.focus {
         changes.push(Change::Focus(new.focus.clone()));
     }
@@ -208,6 +231,8 @@ impl fmt::Display for Change {
                 a.latency_ms
             ),
             Change::AudioSettings(_) => write!(f, "audio settings: disabled"),
+            Change::Enabled(true) => write!(f, "niox turned on"),
+            Change::Enabled(false) => write!(f, "niox turned off"),
         }
     }
 }
@@ -237,6 +262,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             public_key: "k".into(),
             port: 4777,
+            enabled: true,
             focus,
             peers,
             audio: Default::default(),
@@ -359,6 +385,32 @@ mod tests {
             view.apply(&Event::Status(reloaded))[0].to_string(),
             "audio settings: disabled"
         );
+    }
+
+    #[test]
+    fn turning_off_and_on() {
+        let mut view = View::from_status(&status(
+            Some(Target::Host),
+            vec![peer("a", Role::Client, true)],
+        ));
+        let mut off = status(None, vec![peer("a", Role::Client, false)]);
+        off.enabled = false;
+        let changes = view.apply(&Event::Status(off));
+        assert_eq!(
+            changes,
+            [
+                Change::Enabled(false),
+                Change::Focus(None),
+                Change::Disconnected("a".into()),
+            ]
+        );
+        assert_eq!(changes[0].to_string(), "niox turned off");
+        assert!(!view.enabled);
+
+        let mut on = status(Some(Target::Host), vec![peer("a", Role::Client, false)]);
+        on.enabled = true;
+        assert_eq!(view.apply(&Event::Status(on))[0], Change::Enabled(true));
+        assert!(view.enabled);
     }
 
     #[test]

@@ -27,6 +27,13 @@ pub(crate) fn default_config(key: &PrivateKey) -> String {
 # `systemctl reload nioxd`.
 
 {identity}
+[niox]
+# Whether this machine takes part at all. While off, nioxd stays
+# reachable on its control socket (so it can be turned back on from the
+# tray menu or `nioxctl on`), but it holds no input devices, drops every
+# peer session, and stops audio.
+enabled = true
+
 [transport]
 # UDP port nioxd listens on. Peer addresses without a port use it too.
 port = 4777

@@ -34,13 +34,13 @@
 //! (`audio` events follow an `audio` request instead):
 //!
 //! ```json
-//! {"type":"status","version":"0.1.0","protocol":1,"public_key":"…","port":4777,
+//! {"type":"status","version":"0.1.0","protocol":1,"public_key":"…","port":4777,"enabled":true,
 //!  "focus":"host","peers":[{"name":"desk","address":"192.168.1.20","role":"client",
 //!  "connected":true,"in_focus_cycle":true,"ready":true,"skip":false,"focused":false}],
 //!  "audio":{"enabled":true,"mode":"always-mix","latency_ms":200}}
 //! {"type":"ok"}
 //! {"type":"reloaded","changes":["hotkey changed","peer \"desk\" added"]}
-//! {"type":"config","revision":"…","port":4777,"hotkey":[125,41],
+//! {"type":"config","revision":"…","port":4777,"hotkey":[125,41],"enabled":true,
 //!  "audio":{"enabled":true,"mode":"always-mix","latency_ms":200},
 //!  "peers":[{"name":"desk","address":"192.168.1.20","public_key":"…","role":"client"}]}
 //! {"type":"edited","revision":"…","changes":["peer \"desk\" added"]}
@@ -148,6 +148,8 @@ pub enum Edit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "field", content = "value")]
 pub enum Setting {
+    #[serde(rename = "niox.enabled")]
+    NioxEnabled(Option<bool>),
     #[serde(rename = "transport.port")]
     Port(Option<u16>),
     /// Evdev key codes: one key, or two (the second pressed while the
@@ -164,7 +166,8 @@ pub enum Setting {
 
 impl Setting {
     /// Every field a [`Setting`] can set, by name.
-    pub const FIELDS: [&str; 5] = [
+    pub const FIELDS: [&str; 6] = [
+        "niox.enabled",
         "transport.port",
         "km.hotkey",
         "audio.enabled",
@@ -212,6 +215,10 @@ pub struct ConfigView {
     pub port: u16,
     /// Evdev key codes.
     pub hotkey: Vec<u16>,
+    /// `[niox] enabled`: whether this machine takes part at all. An
+    /// older nioxd without it reads as on.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     pub audio: AudioSettings,
     /// In file order.
     pub peers: Vec<PeerConfig>,
@@ -335,6 +342,11 @@ pub enum Target {
     Client(String),
 }
 
+/// An older nioxd that never sent `enabled` was always on.
+fn default_enabled() -> bool {
+    true
+}
+
 /// nioxd's status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -346,6 +358,12 @@ pub struct Status {
     pub public_key: String,
     /// The UDP port the transport listens on.
     pub port: u16,
+    /// Whether this machine takes part at all (`[niox] enabled`). While
+    /// off, nioxd holds no input devices or peer sessions and publishes
+    /// every peer as disconnected; it still answers here, so it can be
+    /// turned back on. An older nioxd without it reads as on.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     /// Where focus is; absent when this machine hosts no clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<Target>,
@@ -512,6 +530,10 @@ mod tests {
             );
         };
         edit(
+            vec![Edit::Set(Setting::NioxEnabled(Some(false)))],
+            r#"{"op":"set","field":"niox.enabled","value":false}"#,
+        );
+        edit(
             vec![Edit::Set(Setting::AudioMode(Some(AudioMode::FollowFocus)))],
             r#"{"op":"set","field":"audio.mode","value":"follow-focus"}"#,
         );
@@ -633,6 +655,7 @@ mod tests {
                 revision: "r".into(),
                 port: 4777,
                 hotkey: vec![125, 41],
+                enabled: true,
                 audio: AudioSettings::default(),
                 peers: vec![PeerConfig {
                     name: "desk".into(),
@@ -642,7 +665,7 @@ mod tests {
                     skip: false,
                 }],
             }),
-            r#"{"type":"config","revision":"r","port":4777,"hotkey":[125,41],"audio":{"enabled":true,"mode":"always-mix","latency_ms":200},"peers":[{"name":"desk","address":"desk.lan","public_key":"k","role":"client"}]}"#,
+            r#"{"type":"config","revision":"r","port":4777,"hotkey":[125,41],"enabled":true,"audio":{"enabled":true,"mode":"always-mix","latency_ms":200},"peers":[{"name":"desk","address":"desk.lan","public_key":"k","role":"client"}]}"#,
         );
         roundtrip(
             &Message::Event(Event::Focus {
@@ -663,6 +686,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             public_key: "k".into(),
             port: 4777,
+            enabled: true,
             focus: None,
             peers: vec![peer],
             audio: AudioSettings {
@@ -673,7 +697,7 @@ mod tests {
         };
         roundtrip(
             &Message::Status(status),
-            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"ready":false,"skip":false,"focused":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
+            r#"{"type":"status","version":"0.1.0","protocol":1,"public_key":"k","port":4777,"enabled":true,"peers":[{"name":"desk","address":"192.168.1.20","role":"client","connected":true,"in_focus_cycle":false,"ready":false,"skip":false,"focused":false}],"audio":{"enabled":false,"mode":"follow-focus","latency_ms":120}}"#,
         );
     }
 
@@ -684,6 +708,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status.audio, AudioSettings::default());
+        // And without `enabled`, it was on.
+        assert!(status.enabled);
     }
 
     #[test]

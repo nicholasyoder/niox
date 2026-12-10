@@ -82,13 +82,7 @@ secondary target. macOS is deferred (see below).
 - [x] **Audio: real-time PipeWire path** — `niox_sink` and host players run `process()` on PipeWire's RT thread (`StreamFlags::RT_PROCESS`) behind lock-free SPSC stereo ringbuffers (`StereoRing`) to an audio worker thread, with zero-alloc `sendmsg` in `AudioChannel::try_send`, verified glitch-free under CPU load on the test VMs.
 - [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
 - [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
-- [ ] **Turn niox off and on from the tray applet** — allow toggling niox
-  off (and back on) from the tray menu (and `nioxctl`) instead of
-  manually stopping `nioxd.service` from the command line: when turned
-  off, release all input grabs and virtual devices, drop peer sessions,
-  and tear down audio (sink/players) while keeping the tray icon
-  responsive (with an off/disabled indicator) so it can be re-enabled
-  without root CLI access.
+- [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`

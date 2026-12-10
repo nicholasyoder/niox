@@ -220,6 +220,7 @@ mod tests {
                 public_key: private_key.public_key(),
                 private_key,
             },
+            niox: Default::default(),
             transport: Transport { port: 7357 },
             km: Km {
                 hotkey: DEFAULT_HOTKEY,

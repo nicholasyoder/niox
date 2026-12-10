@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use niox_config::{
     Audio, AudioMode, ConfigError, DEFAULT_AUDIO_LATENCY, DEFAULT_HOTKEY, DEFAULT_PORT, Hotkey,
-    LoadError, PrivateKey, Role, load, parse, read,
+    LoadError, Niox, PrivateKey, Role, load, parse, read,
 };
 
 fn mode(path: &Path) -> u32 {
@@ -532,6 +532,16 @@ fn validates_audio() {
     }
     assert_syntax(&config_text("[audio]\nenabled = 1\n"), "enabled");
     assert_syntax(&config_text("[audio]\nlatency = 1\n"), "latency");
+}
+
+#[test]
+fn validates_niox_enabled() {
+    let niox = |table: &str| parse(&config_text(&format!("[niox]\n{table}\n"))).map(|c| c.niox);
+    assert_eq!(niox("").unwrap(), Niox::default());
+    assert!(Niox::default().enabled);
+    assert_eq!(niox("enabled = false").unwrap(), Niox { enabled: false });
+    assert_syntax(&config_text("[niox]\nenabled = 1\n"), "enabled");
+    assert_syntax(&config_text("[niox]\non = true\n"), "on");
 }
 
 #[test]

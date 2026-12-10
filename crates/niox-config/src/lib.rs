@@ -60,6 +60,7 @@ pub const EVDEV_KEY_MAX: u16 = 0x2ff;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub identity: Identity,
+    pub niox: Niox,
     pub transport: Transport,
     pub km: Km,
     pub audio: Audio,
@@ -80,6 +81,22 @@ pub struct Identity {
     pub private_key: PrivateKey,
     /// Derived from `private_key`; not stored in the file.
     pub public_key: PublicKey,
+}
+
+/// niox itself, as opposed to one subsystem: whether this machine takes
+/// part at all. While off, nioxd stays running and serves its control
+/// socket (so it can be turned back on from the tray or `nioxctl`), but
+/// holds no input grabs or virtual devices, no peer sessions, and no
+/// audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Niox {
+    pub enabled: bool,
+}
+
+impl Default for Niox {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +344,10 @@ fn validate(raw: raw::Config) -> Result<Config, ConfigError> {
         }
     };
 
+    let niox = Niox {
+        enabled: raw.niox.enabled.unwrap_or(true),
+    };
+
     let transport = Transport {
         port: match raw.transport.port {
             None => DEFAULT_PORT,
@@ -428,6 +449,7 @@ fn validate(raw: raw::Config) -> Result<Config, ConfigError> {
 
     Ok(Config {
         identity,
+        niox,
         transport,
         km,
         audio,

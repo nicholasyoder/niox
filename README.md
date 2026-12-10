@@ -104,7 +104,12 @@ host, each client's audio plays to the default output. `[audio]` in
 niox-session also shows a tray icon (where the desktop has a tray: KDE
 Plasma, or GNOME with the AppIndicator extension). It shows where
 keyboard/mouse focus is, and its menu switches focus, mutes a client's
-audio until niox-session restarts, and toggles audio following focus.
+audio until niox-session restarts, toggles audio following focus, and
+turns niox itself off and on. Turning it off releases its input
+devices, drops its peer sessions, and stops its audio without stopping
+`nioxd`, so it can be turned back on from the same menu; `nioxctl off`
+and `nioxctl on` do the same from the command line (the setting is
+`niox.enabled` in the config, so off stays off across restarts).
 
 A headless host, where nobody logs in, needs a user to run it:
 

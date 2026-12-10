@@ -283,6 +283,14 @@ impl Settings {
                 ui.label("nioxd");
                 ui.label(&status.version);
                 ui.end_row();
+
+                ui.label("State");
+                if status.enabled {
+                    ui.label("on");
+                } else {
+                    ui.label("off — turn it on from the tray menu or `nioxctl on`");
+                }
+                ui.end_row();
             });
     }
 
@@ -1086,6 +1094,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             public_key: "HOSTKEY".into(),
             port: 4777,
+            enabled: true,
             focus: Some(Target::Host),
             peers: vec![PeerStatus {
                 name: "desk".into(),
@@ -1116,6 +1125,7 @@ mod tests {
             revision: revision.into(),
             port: 4777,
             hotkey: vec![125, 41],
+            enabled: true,
             audio: AudioSettings::default(),
             peers: vec![desk()],
         }

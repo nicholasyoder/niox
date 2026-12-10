@@ -273,6 +273,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             public_key: "k".into(),
             port: 4777,
+            enabled: true,
             focus: Some(focus),
             peers: vec![PeerStatus {
                 name: "desk".into(),

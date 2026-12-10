@@ -10,6 +10,8 @@ use crate::ConfigError;
 pub(crate) struct Config {
     pub identity: Option<Identity>,
     #[serde(default)]
+    pub niox: Niox,
+    #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
     pub km: Km,
@@ -23,6 +25,12 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Identity {
     pub private_key: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Niox {
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]

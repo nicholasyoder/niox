@@ -25,7 +25,7 @@ override_dh_auto_install:
 	install -Dm755 target/release/niox-session debian/niox-session/usr/bin/niox-session
 	install -Dm644 -t debian/niox-session/usr/share/icons/hicolor/symbolic/apps \
 		dist/icons/niox-symbolic.svg dist/icons/niox-focused-symbolic.svg \
-		dist/icons/niox-offline-symbolic.svg
+		dist/icons/niox-offline-symbolic.svg dist/icons/niox-disabled-symbolic.svg
 	install -Dm755 target/release/niox-settings debian/niox-settings/usr/bin/niox-settings
 	install -Dm644 dist/niox-settings.desktop \
 		debian/niox-settings/usr/share/applications/niox-settings.desktop

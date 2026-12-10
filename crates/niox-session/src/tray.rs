@@ -1,7 +1,9 @@
 //! The tray icon: a StatusNotifierItem (`ksni`, D-Bus only, no GUI
 //! toolkit) showing where focus is and whether nioxd is reachable, with a
-//! menu to switch focus, mute clients, toggle follow-focus, and open the
-//! settings window.
+//! menu to switch focus, mute clients, toggle follow-focus, turn niox
+//! itself off and on, and open the settings window. While niox is off
+//! the item stays registered — nioxd still answers the control socket
+//! — showing only that it's off and the way back on.
 //!
 //! The item registers with the session bus's StatusNotifierWatcher. With
 //! none (stock GNOME, a lingering user with no desktop) it waits, and the
@@ -36,6 +38,8 @@ const ICON: &str = "niox-symbolic";
 const ICON_FOCUSED: &str = "niox-focused-symbolic";
 /// While nioxd can't be reached: faint.
 const ICON_OFFLINE: &str = "niox-offline-symbolic";
+/// While nioxd is on but niox is turned off: the ring slashed, no arrows.
+const ICON_DISABLED: &str = "niox-disabled-symbolic";
 
 /// What the tray shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub enum Action {
         muted: bool,
     },
     AudioMode(AudioMode),
+    /// Turn niox itself on or off (`[niox] enabled`).
+    Enabled(bool),
     /// Open the settings window, with the tray host's XDG activation
     /// token if it gave one (so the window may take focus on Wayland).
     Settings {
@@ -153,6 +159,14 @@ pub fn run_actions(socket: &Path, audio: &Audio, tray: &Tray, actions: &Receiver
                 Ok(()) => info!(mode = mode.as_str(), "audio mode set"),
                 Err(e) => warn!("setting the audio mode: {:#}", anyhow::Error::from(e)),
             },
+            Action::Enabled(enabled) => match set_enabled(socket, enabled) {
+                Ok(()) => info!(
+                    enabled,
+                    "niox {}",
+                    if enabled { "turned on" } else { "turned off" }
+                ),
+                Err(e) => warn!("turning niox off/on: {:#}", anyhow::Error::from(e)),
+            },
             Action::Settings { token } => open_settings(token.as_deref()),
         }
     }
@@ -169,6 +183,25 @@ fn set_audio_mode(socket: &Path, mode: AudioMode) -> Result<(), ClientError> {
             return Ok(());
         }
         let edit = Edit::Set(Setting::AudioMode(Some(mode)));
+        match client.edit(&config.revision, vec![edit]) {
+            Err(ClientError::Refused { stale: true, .. }) if attempts > 1 => attempts -= 1,
+            result => return result.map(|_| ()),
+        }
+    }
+}
+
+/// Edits `niox.enabled` in nioxd's config, trying again if the file
+/// changed under the first attempt. Works while niox is off, too:
+/// nioxd answers the control socket either way.
+fn set_enabled(socket: &Path, enabled: bool) -> Result<(), ClientError> {
+    let mut client = Client::connect(socket)?;
+    let mut attempts = 2;
+    loop {
+        let config = client.config()?;
+        if config.enabled == enabled {
+            return Ok(());
+        }
+        let edit = Edit::Set(Setting::NioxEnabled(Some(enabled)));
         match client.edit(&config.revision, vec![edit]) {
             Err(ClientError::Refused { stale: true, .. }) if attempts > 1 => attempts -= 1,
             result => return result.map(|_| ()),
@@ -302,6 +335,9 @@ fn icon(model: &Model) -> &'static str {
     let Some(view) = &model.nioxd else {
         return ICON_OFFLINE;
     };
+    if !view.enabled {
+        return ICON_DISABLED;
+    }
     let here = view.focus == Some(Target::Host);
     let driven = by_role(view, Role::Host).any(|p| p.focused);
     if here || driven { ICON_FOCUSED } else { ICON }
@@ -312,6 +348,9 @@ fn summary(model: &Model) -> Vec<String> {
     let Some(view) = &model.nioxd else {
         return vec!["nioxd isn't running".into()];
     };
+    if !view.enabled {
+        return vec!["niox is turned off".into()];
+    }
     let mut lines = Vec::new();
     match &view.focus {
         Some(Target::Host) => lines.push("Keyboard and mouse: this machine".into()),
@@ -338,9 +377,14 @@ fn menu(model: &Model, settings: bool) -> Vec<MenuItem<Item>> {
     match &model.nioxd {
         None => items.push(label("nioxd isn't running")),
         Some(view) => {
-            focus_items(view, &mut items);
-            audio_items(view, &model.muted, &mut items);
-            host_items(view, &mut items);
+            if view.enabled {
+                focus_items(view, &mut items);
+                audio_items(view, &model.muted, &mut items);
+                host_items(view, &mut items);
+            } else {
+                items.push(label("niox is turned off"));
+            }
+            power_items(view, &mut items);
         }
     }
     if settings {
@@ -361,6 +405,27 @@ fn menu(model: &Model, settings: bool) -> Vec<MenuItem<Item>> {
         );
     }
     items
+}
+
+/// Turning niox itself off or on. nioxd stays reachable either way, so
+/// this is always offered while it answers; while off it's (with
+/// Settings…) all the menu holds.
+fn power_items(view: &View, items: &mut Vec<MenuItem<Item>>) {
+    if !items.is_empty() {
+        items.push(MenuItem::Separator);
+    }
+    let enabled = view.enabled;
+    items.push(
+        CheckmarkItem {
+            label: "niox enabled".into(),
+            checked: enabled,
+            activate: Box::new(move |this: &mut Item| {
+                this.send(Action::Enabled(!enabled));
+            }),
+            ..CheckmarkItem::default()
+        }
+        .into(),
+    );
 }
 
 /// On a host: where focus is, to switch it, and which clients the hotkey
@@ -543,6 +608,7 @@ mod tests {
     fn view(focus: Option<Target>, peers: Vec<Peer>) -> Model {
         Model {
             nioxd: Some(View {
+                enabled: true,
                 focus,
                 peers,
                 audio: AudioSettings::default(),
@@ -641,6 +707,8 @@ mod tests {
                 "[x] Mute desk",
                 "[ ] Mute laptop",
                 "[ ] Mute my__pc",
+                "--",
+                "[x] niox enabled",
                 "--",
                 "Settings…",
             ]
@@ -761,6 +829,8 @@ mod tests {
                 "( ) desk",
                 "> Skip in focus cycle",
                 "  [ ] desk",
+                "--",
+                "[x] niox enabled",
             ]
         );
     }
@@ -783,6 +853,8 @@ mod tests {
                 "~office: controlling this machine",
                 "~den: connected",
                 "~away: disconnected",
+                "--",
+                "[x] niox enabled",
             ]
         );
         assert_eq!(
@@ -803,9 +875,53 @@ mod tests {
     #[test]
     fn nothing_configured() {
         let model = view(None, vec![]);
-        assert!(menu(&model, false).is_empty());
-        assert_eq!(describe(&menu(&model, true)), ["Settings…"]);
+        assert_eq!(describe(&menu(&model, false)), ["[x] niox enabled"]);
+        assert_eq!(
+            describe(&menu(&model, true)),
+            ["[x] niox enabled", "--", "Settings…"]
+        );
         assert_eq!(summary(&model), ["No peers configured"]);
+    }
+
+    #[test]
+    fn turned_off_shows_only_the_way_back_on() {
+        let mut model = host_with(&[("desk", true)]);
+        if let Some(view) = &mut model.nioxd {
+            view.enabled = false;
+        }
+        assert_eq!(
+            describe(&menu(&model, false)),
+            ["~niox is turned off", "--", "[ ] niox enabled"]
+        );
+        assert_eq!(
+            describe(&menu(&model, true)),
+            [
+                "~niox is turned off",
+                "--",
+                "[ ] niox enabled",
+                "--",
+                "Settings…"
+            ]
+        );
+        assert_eq!(summary(&model), ["niox is turned off"]);
+        assert_eq!(icon(&model), ICON_DISABLED);
+
+        // The checkmark turns it back on…
+        let (mut it, rx) = item();
+        let MenuItem::Checkmark(power) = &menu(&model, false)[2] else {
+            panic!("no power item")
+        };
+        (power.activate)(&mut it);
+        assert_eq!(rx.try_recv(), Ok(Action::Enabled(true)));
+
+        // …and off again while it's on.
+        let on = view(None, vec![]);
+        let (mut it, rx) = item();
+        let MenuItem::Checkmark(power) = &menu(&on, false)[0] else {
+            panic!("no power item")
+        };
+        (power.activate)(&mut it);
+        assert_eq!(rx.try_recv(), Ok(Action::Enabled(false)));
     }
 
     #[test]

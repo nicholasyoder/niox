@@ -120,6 +120,7 @@ fn diff(old: &Status, new: &Status) -> Vec<Event> {
         && old.protocol == new.protocol
         && old.public_key == new.public_key
         && old.port == new.port
+        && old.enabled == new.enabled
         && old.focus.is_some() == new.focus.is_some()
         && old.audio == new.audio
         && old.peers.len() == new.peers.len()
@@ -158,6 +159,7 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             public_key: "k".into(),
             port: 4777,
+            enabled: true,
             focus: Some(Target::Host),
             peers: ["a", "b"]
                 .into_iter()
@@ -210,6 +212,10 @@ mod tests {
         let mut audio = old.clone();
         audio.audio.enabled = false;
         assert_eq!(diff(&old, &audio), vec![Event::Status(audio.clone())]);
+
+        let mut off = old.clone();
+        off.enabled = false;
+        assert_eq!(diff(&old, &off), vec![Event::Status(off.clone())]);
 
         let mut renamed = old.clone();
         renamed.peers[0].name = "c".into();

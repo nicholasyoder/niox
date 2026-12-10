@@ -8,7 +8,9 @@ have no strokes. The tray also shows two variants of it:
 niox-focused-symbolic.svg (the arrows in the palette's highlight color,
 through the stylesheet's ColorScheme-Highlight class) while the keyboard and
 mouse in use drive this machine, and
-niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached.
+niox-offline-symbolic.svg (all of it faint) while nioxd can't be reached, and
+niox-disabled-symbolic.svg (the ring slashed, no arrows) while niox is
+turned off.
 Edit this script, not the SVGs, and rerun it.
 """
 import colorsys, math, os, sys
@@ -31,10 +33,14 @@ def arrows(c, *a):
     return " ".join(arrow(c,*a,ang) for ang in (180,-SPREAD,SPREAD))
 def style(role):
     return f'class="ColorScheme-{role}" style="fill:currentColor"'
-def symbolic(name, opacity=1, arrow_role="Text"):
+def symbolic(name, opacity=1, arrow_role="Text", disabled=False):
     # arrow_role: the stylesheet class the arrows take their color from
+    if disabled:
+        mark = f''' <path {style("Text")} d="M 4.19,12.95 L 12.95,3.05 L 11.81,4.19 L 3.05,11.81 Z"/>'''
+    else:
+        mark = f''' <path {style(arrow_role)} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
     body = f''' <path {style("Text")} fill-rule="evenodd" d="{circ(8,7.5)} {circ(8,6.1,1)}"/>
- <path {style(arrow_role)} d="{arrows(8,5.4,3.1,4.8,1.3)}"/>'''
+{mark}'''
     if opacity != 1:
         body = f' <g opacity="{opacity}">\n{body}\n </g>'
     open(f"{out}/{name}","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" version="1.1">
@@ -50,6 +56,7 @@ def symbolic(name, opacity=1, arrow_role="Text"):
 symbolic("niox-symbolic.svg")
 symbolic("niox-focused-symbolic.svg", arrow_role="Highlight")
 symbolic("niox-offline-symbolic.svg", opacity=0.4)
+symbolic("niox-disabled-symbolic.svg", opacity=0.55, disabled=True)
 # app icon: ring HSL(220,100,30), disk HSL(220,100,85), black arrows; ring lit from the top left, disk the opposite way so it looks inset
 open(f"{out}/niox.svg","w").write(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" version="1.1">
  <defs>

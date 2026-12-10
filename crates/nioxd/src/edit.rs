@@ -99,6 +99,7 @@ fn view(e: Editable) -> ConfigView {
         revision: e.revision,
         port: e.port,
         hotkey: e.hotkey.codes(),
+        enabled: e.enabled,
         audio: crate::km::audio_settings(&e.audio),
         peers: e
             .peers
@@ -136,6 +137,7 @@ fn config_edit_of(edit: &ipc::Edit) -> config_edit::Edit {
         },
         ipc::Edit::RemovePeer { name } => E::RemovePeer { name: name.clone() },
         ipc::Edit::Set(setting) => E::Set(match setting {
+            ipc::Setting::NioxEnabled(v) => Setting::NioxEnabled(*v),
             ipc::Setting::Port(v) => Setting::Port(*v),
             ipc::Setting::Hotkey(v) => Setting::Hotkey(v.clone()),
             ipc::Setting::AudioEnabled(v) => Setting::AudioEnabled(*v),

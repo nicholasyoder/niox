@@ -135,6 +135,7 @@ impl FakeKm {
                 revision: "1".into(),
                 port: 4777,
                 hotkey: vec![125, 41],
+                enabled: true,
                 audio: Default::default(),
                 peers: vec![],
             })),
@@ -178,6 +179,7 @@ fn status() -> Status {
         protocol: PROTOCOL_VERSION,
         public_key: "cHVibGljIGtleQ==".into(),
         port: 4777,
+        enabled: true,
         focus: Some(Target::Host),
         peers: vec![
             peer("desk", Role::Client, true),

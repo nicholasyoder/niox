@@ -45,6 +45,14 @@ enum Command {
     /// Have nioxd re-read its config and apply it (like `systemctl reload
     /// nioxd`), and print what changed.
     Reload,
+    /// Turn niox on: start its sessions, input devices, and audio. The
+    /// opposite of `off`; nioxd answers either way.
+    On,
+    /// Turn niox off: release the input devices, drop every peer
+    /// session, and stop audio, while nioxd stays reachable to turn it
+    /// back on (`nioxctl on`). Shown as `niox.enabled = false` in the
+    /// config, so it stays off across restarts until turned on.
+    Off,
     /// Print focus and peer changes as they happen, until interrupted.
     Watch {
         /// One JSON object per line: the status, then each event.
@@ -64,8 +72,8 @@ enum Command {
     /// Set a config field and apply it, e.g. `nioxctl set audio.mode
     /// follow-focus` or `nioxctl set km.hotkey 125,41`.
     Set {
-        /// transport.port, km.hotkey, audio.enabled, audio.mode, or
-        /// audio.latency_ms.
+        /// niox.enabled, transport.port, km.hotkey, audio.enabled,
+        /// audio.mode, or audio.latency_ms.
         #[arg(value_parser = clap::builder::PossibleValuesParser::new(Setting::FIELDS))]
         field: String,
         /// The new value: a port, comma-separated evdev key codes, true or
@@ -203,6 +211,20 @@ fn run(args: &Args) -> anyhow::Result<()> {
                 writeln!(out, "{change}")?;
             }
         }
+        Command::On => {
+            edit_config(
+                &mut client,
+                &mut out,
+                Edit::Set(Setting::NioxEnabled(Some(true))),
+            )?;
+        }
+        Command::Off => {
+            edit_config(
+                &mut client,
+                &mut out,
+                Edit::Set(Setting::NioxEnabled(Some(false))),
+            )?;
+        }
         Command::Watch { json } => {
             let (status, events) = client.subscribe()?;
             if *json {
@@ -334,6 +356,7 @@ fn setting(field: &str, value: Option<&str>) -> anyhow::Result<Setting> {
         Ok(value.map(str::parse).transpose()?)
     }
     Ok(match field {
+        "niox.enabled" => Setting::NioxEnabled(parse(value)?),
         "transport.port" => Setting::Port(parse(value)?),
         "km.hotkey" => Setting::Hotkey(
             value
@@ -360,6 +383,7 @@ fn setting(field: &str, value: Option<&str>) -> anyhow::Result<Setting> {
 
 fn print_config(out: &mut impl Write, config: &ConfigView) -> io::Result<()> {
     let hotkey: Vec<String> = config.hotkey.iter().map(u16::to_string).collect();
+    writeln!(out, "niox.enabled = {}", config.enabled)?;
     writeln!(out, "transport.port = {}", config.port)?;
     writeln!(out, "km.hotkey = {}", hotkey.join(","))?;
     writeln!(out, "audio.enabled = {}", config.audio.enabled)?;
@@ -393,8 +417,10 @@ fn print_config(out: &mut impl Write, config: &ConfigView) -> io::Result<()> {
 fn print_status(out: &mut impl Write, status: &Status) -> io::Result<()> {
     writeln!(out, "nioxd {}, UDP port {}", status.version, status.port)?;
     writeln!(out, "public key: {}", status.public_key)?;
+    writeln!(out, "state: {}", if status.enabled { "on" } else { "off" })?;
     match &status.focus {
         Some(focus) => writeln!(out, "focus: {}", focus_name(focus))?,
+        None if !status.enabled => writeln!(out, "focus: - (niox is turned off)")?,
         None => writeln!(out, "focus: - (this machine hosts no clients)")?,
     }
     let audio = &status.audio;
@@ -552,6 +578,22 @@ mod tests {
         assert_eq!(
             peer_state(&status(Role::Host, true, false, false, false)),
             "connected"
+        );
+    }
+
+    #[test]
+    fn on_and_off_parse() {
+        assert!(matches!(
+            Args::try_parse_from(["nioxctl", "on"]).unwrap().command,
+            Command::On
+        ));
+        assert!(matches!(
+            Args::try_parse_from(["nioxctl", "off"]).unwrap().command,
+            Command::Off
+        ));
+        assert_eq!(
+            setting("niox.enabled", Some("false")).unwrap(),
+            Setting::NioxEnabled(Some(false))
         );
     }
 

@@ -86,6 +86,7 @@ fn settings_keep_comments_and_layout() {
             Edit::Set(Setting::AudioMode(Some(AudioMode::FollowFocus))),
             Edit::Set(Setting::AudioLatencyMs(Some(120))),
             Edit::Set(Setting::AudioEnabled(Some(false))),
+            Edit::Set(Setting::NioxEnabled(Some(false))),
             Edit::Set(Setting::Hotkey(Some(vec![29, 56]))),
             Edit::Set(Setting::Port(Some(4800))),
         ],
@@ -94,6 +95,7 @@ fn settings_keep_comments_and_layout() {
     assert_eq!(config.audio.mode, AudioMode::FollowFocus);
     assert_eq!(config.audio.latency, Duration::from_millis(120));
     assert!(!config.audio.enabled);
+    assert!(!config.niox.enabled);
     assert_eq!(
         config.km.hotkey,
         Hotkey {
@@ -110,6 +112,20 @@ fn settings_keep_comments_and_layout() {
         .replace("hotkey = [125, 41]", "hotkey = [29, 56]")
         .replace("port = 4777", "port = 4800");
     assert_eq!(text, expected);
+}
+
+#[test]
+fn turning_niox_off_on_a_bare_config() {
+    let bare = format!("[identity]\nprivate_key = \"{}\"\n", private_base64());
+    assert!(editable(&bare).unwrap().enabled);
+    let (text, config) = apply(&bare, &[Edit::Set(Setting::NioxEnabled(Some(false)))]).unwrap();
+    assert!(text.contains("[niox]\nenabled = false\n"), "{text}");
+    assert!(!config.niox.enabled);
+    assert!(!editable(&text).unwrap().enabled);
+    // And unsetting it takes the table away again, back to the default.
+    let (text, config) = apply(&text, &[Edit::Set(Setting::NioxEnabled(None))]).unwrap();
+    assert_eq!(text, bare);
+    assert!(config.niox.enabled);
 }
 
 #[test]

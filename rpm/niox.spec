@@ -109,7 +109,7 @@ install -Dm644 dist/niox-session.service %{buildroot}%{_userunitdir}/niox-sessio
 install -Dm755 target/release/niox-settings %{buildroot}%{_bindir}/niox-settings
 install -Dm644 dist/niox-settings.desktop %{buildroot}%{_datadir}/applications/niox-settings.desktop
 install -Dm644 dist/icons/niox.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/niox.svg
-for icon in niox niox-focused niox-offline; do
+for icon in niox niox-focused niox-offline niox-disabled; do
     install -Dm644 dist/icons/$icon-symbolic.svg \
         %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/$icon-symbolic.svg
 done

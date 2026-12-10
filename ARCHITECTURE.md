@@ -196,7 +196,8 @@ user session.
   - `config` returns the config file's editable part (everything but
     the private key) and its revision, a hash of the file. `edit`
     carries a list of changes (add, change, or remove a peer; set or
-    unset a `[transport]`, `[km]`, `[audio]`, or `[clipboard]` field),
+    unset a `[niox]`, `[transport]`, `[km]`, `[audio]`, or `[clipboard]`
+    field),
     applied all or none, and the revision they were made against. A stale
     revision, or a result that fails validation, is refused with the file
     untouched; the error names the field (`field`) or says it was stale
@@ -498,9 +499,10 @@ user session.
     datagrams/s (2.4 Mbit/s).
   - *In niox-session* (`niox_audio::Engine`, a PipeWire main loop on a
     thread of its own, via `pipewire-rs`). It runs a plan worked out
-    from the view: while it holds the audio channel and `[audio]` is
-    enabled, it sends to every *connected* host and plays every client;
-    otherwise the plan is empty.
+    from the view: while it holds the audio channel, niox is on, and
+    `[audio]` is enabled, it sends to every *connected* host and plays
+    every client; otherwise the plan is empty (so turning niox off
+    takes the sink and the players down).
     - *The niox sink.* While there's a host to send to, niox-session
       connects a stereo 48 kHz `Audio/Sink` stream (`niox_sink`, "niox →
       host"). Apps play into it as into any output, so it works with no
@@ -711,6 +713,18 @@ user session.
     those restart KM as a whole (a new port is bound first, so a taken
     port refuses the reload instead). If applying a reload fails partway,
     nioxd exits and systemd restarts it with the new config.
+  - `[niox] enabled = false` turns niox off without stopping nioxd: the
+    running KM is shut down (input grabs released, virtual devices
+    destroyed, peer sessions dropped, the audio relay's handle cleared,
+    so niox-session's plan goes empty and its sink and players are torn
+    down), and the published status says so with every peer
+    disconnected. nioxd keeps serving the control socket, which is how
+    it is turned back on from the tray menu or `nioxctl on` — no root
+    CLI needed. While off, reloads and config edits only update the
+    stored config and the status (described with synthetic peer ids);
+    turning it back on starts KM from that config with fresh sessions.
+    The setting is in the config, so off stays off across restarts
+    until turned on.
 - **Control messages that must arrive** (the capabilities exchange,
   focus messages) are acknowledged and resent. Per-event KM traffic is not.
 - Each machine has a keypair; a client trusts a host (and vice versa) by
@@ -758,12 +772,16 @@ user session.
   highlight color, the stylesheet's `ColorScheme-Highlight`) while the
   keyboard and mouse in use drive this machine (its own, with focus here
   rather than on a client, or a host's with its focus here), and
-  `niox-offline-symbolic` while nioxd can't be reached (state icons, not
-  overlays, since Plasma draws a themed icon without its overlay); the
-  tooltip says where focus is. Its menu switches focus, toggles
-  per-client focus-cycle skip (a `set_peer` edit), mutes clients
-  (runtime state in niox-session's mixer, lost when it restarts),
-  toggles follow-focus (an `audio.mode` edit), toggles clipboard sharing
+  `niox-offline-symbolic` while nioxd can't be reached, and
+  `niox-disabled-symbolic` (the ring slashed, no arrows) while niox is
+  turned off (state icons, not overlays, since Plasma draws a themed
+  icon without its overlay); the tooltip says where focus is, or that
+  niox is off. Its menu switches focus, toggles per-client focus-cycle
+  skip (a `set_peer` edit), mutes clients (runtime state in
+  niox-session's mixer, lost when it restarts), toggles follow-focus
+  (an `audio.mode` edit), toggles niox itself on and off (a
+  `niox.enabled` edit; while off it's all the menu holds besides
+  Settings, since nioxd still answers), toggles clipboard sharing
   (a `clipboard.enabled` edit), and, once
   `niox-settings` is installed, opens it as a transient unit of the
   user's service manager (`systemd-run --user`), outside niox-session's
@@ -868,6 +886,9 @@ once it has a design.
   ```toml
   [identity]            # generated on first run; only the private key is stored
   private_key = "<base64 X25519>"
+
+  [niox]
+  enabled = true        # off: no devices, sessions, or audio (see Reloading)
 
   [transport]
   port = 4777           # UDP listen port; default port for peer addresses

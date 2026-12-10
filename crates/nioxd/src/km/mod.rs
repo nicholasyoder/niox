@@ -22,6 +22,14 @@
 //! effect once the old hotkey's keys are up. A new identity or port can't be
 //! applied to a running transport, so those restart KM as a whole.
 //!
+//! Turning niox off (`[niox] enabled = false`) shuts the running KM
+//! down entirely — grabs released, virtual devices destroyed, sessions
+//! dropped, the audio relay's handle cleared — while nioxd itself stays
+//! up serving the control socket, so turning it back on is a reload
+//! that starts KM again from the last applied config. While off,
+//! reloads and edits only update the stored config and the published
+//! status.
+//!
 //! Audio bodies don't touch KM: the transport handler passes them
 //! straight to the [`Relay`] (see [`crate::audio`]), which also follows
 //! the transport through restarts.
@@ -57,11 +65,23 @@ use crate::audio::Relay;
 /// Running KM, which can be reloaded with a new config.
 #[derive(Debug)]
 pub struct Km {
-    running: Mutex<Option<Running>>,
+    state: Mutex<KmState>,
     publisher: Publisher,
     relay: Arc<Relay>,
     /// Triggered when something fails that only a restart can fix.
     fatal: Stop,
+}
+
+/// KM's state under one lock: the running endpoint, if niox is on, and
+/// the last applied config, which is also the config to start from
+/// when it's turned back on.
+#[derive(Debug)]
+struct KmState {
+    running: Option<Running>,
+    config: Config,
+    /// Set once shutting down for good; distinct from being off, so a
+    /// reload racing the exit is refused rather than reviving KM.
+    stopped: bool,
 }
 
 /// KM for one transport endpoint.
@@ -129,6 +149,7 @@ pub fn status(config: &Config, live: Option<&Live<'_>>) -> Status {
         protocol: PROTOCOL_VERSION,
         public_key: config.identity.public_key.to_string(),
         port: config.transport.port,
+        enabled: config.niox.enabled,
         focus: live.zip(host).map(|(l, h)| h.focus(l.handle)),
         peers: config
             .peers
@@ -171,7 +192,8 @@ pub(crate) fn audio_settings(audio: &niox_config::Audio) -> ipc::AudioSettings {
 
 impl Km {
     /// Starts the transport and, if any peer is a client, grabs the local
-    /// keyboards and mice. Focus and peer changes are published to
+    /// keyboards and mice — unless the config turns niox off, in which
+    /// case nothing is started. Focus and peer changes are published to
     /// `publisher`. `fatal` is triggered if a worker thread panics, or a
     /// reload can't be applied; [`Km::shutdown`] then stops everything.
     pub fn start(
@@ -180,9 +202,27 @@ impl Km {
         publisher: &Publisher,
         relay: &Arc<Relay>,
     ) -> anyhow::Result<Self> {
-        let running = Running::start(config, None, fatal, publisher, relay)?;
+        // Off in the config: no transport, grabs, or devices — just the
+        // stored config and a published off status, ready to be turned
+        // back on by a reload.
+        let running = if config.niox.enabled {
+            Some(Running::start(
+                config.clone(),
+                None,
+                fatal,
+                publisher,
+                relay,
+            )?)
+        } else {
+            publisher.update(|s| *s = status(&config, None));
+            None
+        };
         Ok(Self {
-            running: Mutex::new(Some(running)),
+            state: Mutex::new(KmState {
+                running,
+                config,
+                stopped: false,
+            }),
             publisher: publisher.clone(),
             relay: Arc::clone(relay),
             fatal: fatal.clone(),
@@ -194,14 +234,80 @@ impl Km {
     /// `fatal` is triggered: nioxd exits and its service manager restarts
     /// it with the new config.
     pub fn reload(&self, config: Config) -> anyhow::Result<Vec<String>> {
-        let mut guard = lock(&self.running);
-        let Some(running) = guard.as_mut() else {
-            anyhow::bail!("nioxd is stopping");
+        let result = {
+            let mut state = lock(&self.state);
+            if state.stopped {
+                anyhow::bail!("nioxd is stopping");
+            }
+            self.apply_config(&mut state, config)
         };
+        if let Err(e) = &result {
+            error!("{e:#}; exiting, to be restarted with the new config");
+            self.fatal.trigger();
+        }
+        result
+    }
+
+    /// Applies `config` with KM's state locked: turning niox off or on,
+    /// or applying it in place to a running KM.
+    fn apply_config(&self, state: &mut KmState, config: Config) -> anyhow::Result<Vec<String>> {
+        if !config.niox.enabled {
+            // Off: shut the endpoint down (which releases the grabs,
+            // destroys the virtual devices, and clears the audio
+            // relay's handle), then keep only the config and an off
+            // status. Peers and settings are still described, from the
+            // ids the running KM had or, already off, synthetic ones.
+            let was_on = state.running.is_some();
+            let (old_ids, next_id) = match &state.running {
+                Some(running) => (running.ids.clone(), running.endpoint.next_peer_id()),
+                None => synthetic_ids(&state.config),
+            };
+            let (mut changes, _) = describe_changes(&state.config, &old_ids, next_id, &config);
+            if let Some(running) = state.running.take() {
+                running.shutdown(&self.relay);
+            }
+            state.config = config.clone();
+            self.publisher.update(|s| *s = status(&config, None));
+            if was_on {
+                changes.push(
+                    "niox turned off; input devices released, peer sessions dropped, \
+                     audio stopped"
+                        .into(),
+                );
+            }
+            return Ok(changes);
+        }
+        if state.running.is_none() {
+            // On again: start KM from the new config (which may also
+            // carry edits made while off).
+            let (old_ids, next_id) = synthetic_ids(&state.config);
+            let (mut changes, _) = describe_changes(&state.config, &old_ids, next_id, &config);
+            let socket = if config.transport.port != state.config.transport.port {
+                let port = config.transport.port;
+                Some(Endpoint::bind(port).with_context(|| {
+                    format!("binding UDP port {port}; keeping the running config")
+                })?)
+            } else {
+                None
+            };
+            let running = Running::start(
+                config.clone(),
+                socket,
+                &self.fatal,
+                &self.publisher,
+                &self.relay,
+            )?;
+            state.running = Some(running);
+            state.config = config;
+            changes.push("niox turned on; peer sessions restarting".into());
+            return Ok(changes);
+        }
+
+        let running = state.running.as_mut().expect("checked above");
         let identity_changed = running.config.identity.public_key != config.identity.public_key;
         let port = config.transport.port;
         let port_changed = running.config.transport.port != port;
-        let result = if identity_changed || port_changed {
+        if identity_changed || port_changed {
             // Bind a new port before letting go of the old one, so a port
             // that's taken leaves the running config untouched. (The same
             // port can only be bound once the old endpoint is gone.)
@@ -212,25 +318,25 @@ impl Km {
             } else {
                 None
             };
-            self.restart(&mut guard, config, socket)
+            self.restart(state, config, socket)
         } else {
-            running.apply(config, &self.fatal, &self.publisher)
-        };
-        if let Err(e) = &result {
-            error!("{e:#}; exiting, to be restarted with the new config");
-            self.fatal.trigger();
+            let applied = config.clone();
+            let changes = running.apply(config, &self.fatal, &self.publisher);
+            if changes.is_ok() {
+                state.config = applied;
+            }
+            changes
         }
-        result
     }
 
     /// Restarts KM with a new identity or port.
     fn restart(
         &self,
-        guard: &mut Option<Running>,
+        state: &mut KmState,
         config: Config,
         socket: Option<UdpSocket>,
     ) -> anyhow::Result<Vec<String>> {
-        let Some(old) = guard.take() else {
+        let Some(old) = state.running.take() else {
             return Ok(Vec::new());
         };
         let mut changes = Vec::new();
@@ -250,21 +356,26 @@ impl Km {
         changes.push("all sessions restarted".into());
         info!("restarting keyboard/mouse for the new identity or port");
         old.shutdown(&self.relay);
-        *guard = Some(Running::start(
-            config,
+        let running = Running::start(
+            config.clone(),
             socket,
             &self.fatal,
             &self.publisher,
             &self.relay,
-        )?);
+        )?;
+        state.running = Some(running);
+        state.config = config;
         Ok(changes)
     }
 
     /// Moves focus on a control request. Errors are for the requester.
     pub fn focus(&self, target: &ipc::Target) -> Result<(), String> {
-        let guard = lock(&self.running);
-        let Some(running) = guard.as_ref() else {
+        let state = lock(&self.state);
+        if state.stopped {
             return Err("nioxd is stopping".into());
+        }
+        let Some(running) = state.running.as_ref() else {
+            return Err("niox is turned off".into());
         };
         running.focus(target)
     }
@@ -272,9 +383,12 @@ impl Km {
     /// Starts a hotkey capture on a control request. Errors are for the
     /// requester.
     pub fn capture_hotkey(&self) -> Result<ipc::Capture, String> {
-        let guard = lock(&self.running);
-        let Some(running) = guard.as_ref() else {
+        let state = lock(&self.state);
+        if state.stopped {
             return Err("nioxd is stopping".into());
+        }
+        let Some(running) = state.running.as_ref() else {
+            return Err("niox is turned off".into());
         };
         match &running.host {
             Some(host) => Ok(host.capture_hotkey()),
@@ -288,7 +402,12 @@ impl Km {
     /// anything held on a client is released there, and then the
     /// transport and every virtual device go away.
     pub fn shutdown(&self) {
-        if let Some(running) = lock(&self.running).take() {
+        let running = {
+            let mut state = lock(&self.state);
+            state.stopped = true;
+            state.running.take()
+        };
+        if let Some(running) = running {
             running.shutdown(&self.relay);
         }
     }
@@ -351,26 +470,17 @@ impl Running {
         fatal: &Stop,
         publisher: &Publisher,
     ) -> anyhow::Result<Vec<String>> {
-        let mut changes = Vec::new();
-        if config.km.hotkey != self.config.km.hotkey {
-            changes.push(format!(
-                "hotkey changed to {}",
-                hotkey_str(config.km.hotkey)
-            ));
-            if let Some(host) = &self.host {
-                host.set_hotkey(config.km.hotkey);
-            }
+        if config.km.hotkey != self.config.km.hotkey
+            && let Some(host) = &self.host
+        {
+            host.set_hotkey(config.km.hotkey);
         }
-
-        changes.extend(audio_change(&self.config, &config));
-
-        let diff = reload::diff(
+        let (changes, diff) = describe_changes(
             &self.config,
             &self.ids,
             self.endpoint.next_peer_id(),
             &config,
         );
-        changes.extend(diff.describe(&config));
         self.config = config;
         self.ids.clone_from(&diff.ids);
 
@@ -529,6 +639,34 @@ impl Running {
         // held.
         drop(self.endpoint);
     }
+}
+
+/// What reloading from `old` to `new` changes, as lines for the reply
+/// and the log, with the peer diff itself for [`Running::apply`] to
+/// carry out. Used while running, and while off (with `old_ids` from
+/// [`synthetic_ids`]) just to describe edits made in the dark.
+fn describe_changes(
+    old: &Config,
+    old_ids: &[PeerId],
+    next_id: PeerId,
+    new: &Config,
+) -> (Vec<String>, reload::Diff) {
+    let mut changes = Vec::new();
+    if new.km.hotkey != old.km.hotkey {
+        changes.push(format!("hotkey changed to {}", hotkey_str(new.km.hotkey)));
+    }
+    changes.extend(audio_change(old, new));
+    let diff = reload::diff(old, old_ids, next_id, new);
+    changes.extend(diff.describe(new));
+    (changes, diff)
+}
+
+/// Peer ids for a config that isn't running: `0..n`, as a fresh
+/// endpoint would number them. Only the diff's descriptions are read.
+fn synthetic_ids(config: &Config) -> (Vec<PeerId>, PeerId) {
+    let ids: Vec<PeerId> = (0..config.peers.len()).map(PeerId::new).collect();
+    let next = PeerId::new(config.peers.len());
+    (ids, next)
 }
 
 /// The line describing a change to the audio settings, if any. nioxd
@@ -709,6 +847,7 @@ mod tests {
                     private_key: self.key.clone(),
                     public_key: self.key.public_key(),
                 },
+                niox: Default::default(),
                 transport: Transport { port: self.port() },
                 km: KmConfig {
                     hotkey: DEFAULT_HOTKEY,
@@ -798,5 +937,59 @@ mod tests {
         let relay = Relay::default();
         ra.shutdown(&relay);
         rb.shutdown(&relay);
+    }
+
+    #[test]
+    fn turning_niox_off_drops_the_session_and_on_restarts_it() {
+        let (a, b) = (Node::new(), Node::new());
+        let a_config = a.config(vec![b.as_peer("b", &format!("127.0.0.1:{}", b.port()))]);
+        let b_config = b.config(vec![a.as_peer("a", &format!("127.0.0.1:{}", a.port()))]);
+        // Both nodes bind their own ports through `Km::start`, so the
+        // sockets they were numbered from can go.
+        drop(a);
+        drop(b);
+        let (pa, pb) = (
+            Publisher::new(status(&a_config, None)),
+            Publisher::new(status(&b_config, None)),
+        );
+        let fatal_a = Stop::new().unwrap();
+        let fatal_b = Stop::new().unwrap();
+        let ka = Km::start(a_config.clone(), &fatal_a, &pa, &Arc::new(Relay::default())).unwrap();
+        let kb = Km::start(b_config, &fatal_b, &pb, &Arc::new(Relay::default())).unwrap();
+        wait_until("the session", || {
+            pa.status().peers[0].connected && pb.status().peers[0].connected
+        });
+
+        // Off: the change says so, the status is off with the peer
+        // disconnected, focus requests are refused, and B's side of
+        // the session goes down on timeout.
+        let mut off = a_config.clone();
+        off.niox.enabled = false;
+        let changes = ka.reload(off).unwrap();
+        assert!(
+            changes.iter().any(|c| c.starts_with("niox turned off")),
+            "{changes:?}"
+        );
+        let status = pa.status();
+        assert!(!status.enabled);
+        assert!(!status.peers[0].connected);
+        assert_eq!(status.focus, None);
+        let refused = ka.focus(&ipc::Target::Host).unwrap_err();
+        assert!(refused.contains("turned off"), "{refused}");
+        wait_until("B to see A go down", || !pb.status().peers[0].connected);
+
+        // On again: a fresh session comes up on its own.
+        let changes = ka.reload(a_config).unwrap();
+        assert!(
+            changes.iter().any(|c| c.starts_with("niox turned on")),
+            "{changes:?}"
+        );
+        assert!(pa.status().enabled);
+        wait_until("the session to come back", || {
+            pa.status().peers[0].connected && pb.status().peers[0].connected
+        });
+
+        ka.shutdown();
+        kb.shutdown();
     }
 }

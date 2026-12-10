@@ -2,9 +2,10 @@
 //! planned from the [`View`] and connected to the network by nioxd's
 //! audio channel.
 //!
-//! While this niox-session holds the channel and audio is enabled, a
-//! machine sends its audio to each connected host (through the niox
-//! sink) and plays whatever its clients send. Without the channel (not
+//! While this niox-session holds the channel, niox is on, and audio
+//! is enabled, a machine sends its audio to each connected host
+//! (through the niox sink) and plays whatever its clients send.
+//! Without the channel (not
 //! granted, revoked for another user, or nioxd gone) the plan is empty:
 //! the sink goes away and the default output goes back to a real one, so
 //! the machine's audio is never sent nowhere.
@@ -231,7 +232,7 @@ impl Audio {
 /// the audio channel, and the clients muted by hand.
 pub fn plan(view: &View, granted: bool, muted: &BTreeSet<String>) -> Plan {
     let latency = Duration::from_millis(view.audio.latency_ms);
-    if !granted || !view.audio.enabled {
+    if !granted || !view.enabled || !view.audio.enabled {
         return Plan {
             latency,
             ..Plan::default()
@@ -312,9 +313,10 @@ mod tests {
     use super::*;
     use crate::view::Peer;
 
-    fn view(enabled: bool) -> View {
+    fn view(audio_enabled: bool) -> View {
         let peer = Peer::new;
         View {
+            enabled: true,
             focus: None,
             peers: vec![
                 peer("desk", Role::Client, true),
@@ -323,7 +325,7 @@ mod tests {
                 peer("away", Role::Host, false),
             ],
             audio: AudioSettings {
-                enabled,
+                enabled: audio_enabled,
                 latency_ms: 150,
                 ..AudioSettings::default()
             },
@@ -393,6 +395,10 @@ mod tests {
         };
         assert_eq!(plan(&view(true), false, &BTreeSet::new()), empty);
         assert_eq!(plan(&view(false), true, &BTreeSet::new()), empty);
+        // niox itself off: no sink, no players, whatever audio says.
+        let mut off = view(true);
+        off.enabled = false;
+        assert_eq!(plan(&off, true, &BTreeSet::new()), empty);
     }
 
     #[test]

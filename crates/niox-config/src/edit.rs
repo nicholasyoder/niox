@@ -22,7 +22,7 @@ pub enum Edit {
     SetPeer { name: String, changes: PeerChanges },
     /// Removes the peer named `name`.
     RemovePeer { name: String },
-    /// Sets one `[transport]`, `[km]`, or `[audio]` field.
+    /// Sets one `[niox]`, `[transport]`, `[km]`, or `[audio]` field.
     Set(Setting),
 }
 
@@ -51,6 +51,8 @@ pub struct PeerChanges {
 /// from the file, so the default applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Setting {
+    /// `niox.enabled`.
+    NioxEnabled(Option<bool>),
     /// `transport.port`.
     Port(Option<u16>),
     /// `km.hotkey`, as evdev key codes.
@@ -67,6 +69,7 @@ impl Setting {
     /// The field's name, as in config errors: `audio.mode`.
     pub fn field(&self) -> &'static str {
         match self {
+            Setting::NioxEnabled(_) => "niox.enabled",
             Setting::Port(_) => "transport.port",
             Setting::Hotkey(_) => "km.hotkey",
             Setting::AudioEnabled(_) => "audio.enabled",
@@ -77,6 +80,7 @@ impl Setting {
 
     fn path(&self) -> (&'static str, &'static str) {
         match self {
+            Setting::NioxEnabled(_) => ("niox", "enabled"),
             Setting::Port(_) => ("transport", "port"),
             Setting::Hotkey(_) => ("km", "hotkey"),
             Setting::AudioEnabled(_) => ("audio", "enabled"),
@@ -87,6 +91,7 @@ impl Setting {
 
     fn value(&self) -> Option<Value> {
         match self {
+            Setting::NioxEnabled(v) => v.map(Value::from),
             Setting::Port(v) => v.map(|p| i64::from(p).into()),
             Setting::Hotkey(v) => v.as_ref().map(|keys| {
                 keys.iter()
@@ -116,6 +121,7 @@ pub fn revision(text: &str) -> String {
 pub struct Editable {
     /// The [`revision`] of the text this was read from.
     pub revision: String,
+    pub enabled: bool,
     pub port: u16,
     pub hotkey: Hotkey,
     pub audio: crate::Audio,
@@ -142,6 +148,7 @@ pub fn editable(text: &str) -> Result<Editable, ConfigError> {
     let addresses = raw::parse(text)?.peers.into_iter().map(|p| p.address);
     Ok(Editable {
         revision: revision(text),
+        enabled: config.niox.enabled,
         port: config.transport.port,
         hotkey: config.km.hotkey,
         audio: config.audio,
