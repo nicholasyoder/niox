@@ -85,38 +85,73 @@ secondary target.
 - [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
 - [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
 - [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
-- [ ] **macOS desktop spike** — on the Mac, verify posting synthetic
-  input from Rust (Quartz `CGEventPost` via `core-graphics` or `objc2`):
-  Accessibility trust (`AXIsProcessTrusted`) and its prompt, one
-  persistent `CGEventSource` for drag continuity, modifier
-  `FlagsChanged` events, double-click counts, scroll-wheel events,
-  clamping relative motion to the active-display union, and behaviour
-  at the login screen, on a locked screen, and across sleep/wake;
-  also what a rebuild or signature change does to the TCC grant.
-  Record verified adjustments in `ARCHITECTURE.md`.
-- [ ] **KM: macOS Quartz playback** — add the macOS playback backend to
-  `niox-km` (target-gated, beside Linux uinput playback): port NKMS's
-  evdev→`kVK` key map and modifier-flag handling, translate keyboard,
-  relative-pointer (move/drag/buttons/scroll), and held-key releases
-  into Quartz events, drop the absolute class, and fail device
-  creation while untrusted so the host keeps the client out of the
-  focus cycle. The evdev→`kVK`/modifier mapping is unit-tested on
-  Linux; posting is verified on the Mac.
-- [ ] **macOS KM client** — a single user-level process (no root
-  service, no `niox-ipc`, no `niox-session`): the macOS config
-  location, `niox-transport` wired to `ClientKm` per host peer,
-  Accessibility onboarding (prompt and TCC pane), held keys/buttons
-  released on disconnect and `SIGTERM`, logging off systemd, and a
-  LaunchAgent for login autostart. Verify end-to-end from a Linux
-  host: typing, clicks, drags, double-clicks, scroll, and release on
-  host disconnect.
-- [ ] **macOS packaging** — a signed, installable bundle (LaunchAgent
-  plus helper, with the ad-hoc vs Developer ID + notarization choice
-  from the spike) under a stable signing identity so the
-  Accessibility grant survives rebuilds, a universal binary, and
-  install/permission instructions in `README.md`; verify a fresh
-  install, grant persistence across an upgrade, and autostart at
-  login.
+- [ ] **macOS desktop spike** — the target is parity with NKMS's macOS
+  client (`nkms/core/virtual_input_macos.py`, `nkms/macos_applet.py`),
+  not more. On the Mac, set up the toolchain (`rustup` honouring
+  `rust-toolchain.toml`; the full workspace won't build there, since
+  the audio crates need libroc and libpipewire, so build with `-p`)
+  and verify posting from Rust (`objc2-core-graphics` or
+  `core-graphics`) everything NKMS posts: keys, modifiers as
+  `FlagsChanged` with flags set explicitly on every key event, one
+  persistent `HIDSystemState` `CGEventSource` for drag continuity,
+  left/right/other buttons with click counts from
+  `NSEvent.doubleClickInterval`, drags, line scrolling, and motion
+  clamped to the active displays' bounding box (refreshed on display
+  reconfiguration). Also check: forwarded autorepeats (`value 2`) play
+  as repeats in apps; the permission check
+  (`CGPreflightPostEventAccess` vs `AXIsProcessTrusted`) and whether a
+  grant takes effect without restarting; that UDP to the host works
+  from a LaunchAgent (macOS's Local Network permission) and isn't
+  blocked by the application firewall; and behaviour on a locked
+  screen and across sleep/wake. Development runs from Terminal, which
+  holds the Accessibility grant, as NKMS does. Record verified
+  adjustments in `ARCHITECTURE.md`.
+- [ ] **KM: macOS Quartz playback** — split client playback behind a
+  small trait in `niox-km` so nioxd's client loop
+  (`nioxd/src/km/client.rs`) drives uinput and Quartz alike. Put the
+  translation in platform-independent code that's unit-tested on
+  Linux: NKMS's evdev→`kVK` map and modifier flags (Alt→Command,
+  Meta→Option, as NKMS has it), modifier repeats dropped, button click
+  counts, motion accumulated per frame and flushed before a button
+  lands, `REL_WHEEL`/`REL_HWHEEL` as line scrolling (the `_HI_RES`
+  axes ignored so a scroll isn't counted twice), and held-key
+  releases, all producing plain Quartz actions. Only posting them is
+  `cfg(target_os = "macos")`. Keys with no `kVK` (media keys) are
+  dropped, as in NKMS. The absolute class is acknowledged and its
+  frames discarded: the host makes a client ready only once it has
+  acknowledged every class, so refusing it would keep the Mac out of
+  the focus cycle whenever the host has a touchpad. Device creation
+  fails while posting isn't permitted, which leaves the capabilities
+  unacknowledged and the Mac out of the cycle until the host's next
+  resend after the grant. Add
+  `cargo clippy --target aarch64-apple-darwin` for the macOS crates to
+  the checks, so Linux catches what it can't otherwise compile.
+- [ ] **macOS KM client** — a new binary crate, a single user-level
+  process (no root service, no `niox-ipc`, no `niox-session`):
+  `niox-config` with a macOS path
+  (`~/Library/Application Support/niox/niox.toml`), a CLI to create
+  this machine's key, print its public key, and add the host peer
+  (there's no `niox-settings` here), `niox-transport` wired to the
+  shared client loop, held keys and buttons released on host
+  disconnect, `SIGTERM`, and on startup (after a crash), logging to
+  stderr, and a LaunchAgent (`RunAtLoad`, `KeepAlive`,
+  `ProcessType=Interactive`) for login autostart. Untrusted at
+  startup, it says which binary to add in the Accessibility pane.
+  Config changes apply on restart (`launchctl kickstart -k`). Verify
+  end-to-end from a Linux host: typing, modifiers, autorepeat, clicks,
+  drags, double-clicks, scroll, clamping at the screen edges, a host
+  touchpad not blocking focus, and release on host disconnect.
+- [ ] **macOS menu bar item** — NKMS parity for its applet: an
+  accessory-policy status item showing whether the host is connected
+  and focused, with on/off (`[niox] enabled`), a Settings item that
+  opens the config, and Quit.
+- [ ] **macOS packaging** — an installable `.app` bundle (binary,
+  LaunchAgent, `Info.plist` with a stable bundle id and, if the spike
+  needs it, `NSLocalNetworkUsageDescription`) signed with a stable
+  identity, so the Accessibility grant survives upgrades; a universal
+  binary; and install and permission instructions in `README.md`.
+  Verify a fresh install, grant persistence across an upgrade, and
+  autostart at login.
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`
