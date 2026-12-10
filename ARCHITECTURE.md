@@ -1025,13 +1025,13 @@ example, driven from Terminal on macOS 27 with two displays:
   release repeats its press's count. Double-click selects a word and
   triple-click a line. Motion pending in the frame is flushed before a
   button lands.
-- **Scrolling.** Line units, `REL_WHEEL × 5` on wheel 1 as NKMS does,
-  which is about 50 points per detent. **`REL_HWHEEL` is negated** on
-  wheel 2: Quartz's positive wheel 2 scrolls left, while evdev's
-  positive `REL_HWHEEL` is rightward. NKMS passes it through and so
-  scrolls horizontally backwards. Posted scrolls arrive as
-  non-continuous with no phase, unlike a trackpad's phased, continuous
-  events, and apps scroll by them normally.
+- **Scrolling.** Line units, `REL_WHEEL × 5` on wheel 1 and
+  `REL_HWHEEL × 5` on wheel 2, both passed through as NKMS does: about 50
+  points per detent, and all four directions scroll. Posted scrolls
+  arrive as non-continuous with no phase, unlike a trackpad's phased,
+  continuous events, and apps scroll by them normally. The horizontal
+  direction is NKMS's, which works as expected there. Confirm it end to
+  end once the client is built.
 - **Motion and clamping.** Motion is accumulated per frame and posted as
   one `MouseMoved` (or `*MouseDragged` with a button held) at the
   current location plus the delta. The target is clamped to the active

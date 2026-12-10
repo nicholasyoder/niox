@@ -740,14 +740,12 @@ mod mac {
             }
             if self.wheel != 0 || self.hwheel != 0 {
                 let n = self.opts.lines_per_detent;
-                // evdev REL_HWHEEL > 0 is rightward; Quartz's wheel2 > 0 is
-                // leftward (NKMS passes it through and scrolls backwards).
                 let e = CGEvent::new_scroll_wheel_event2(
                     Some(&self.source),
                     CGScrollEventUnit::Line,
                     2,
                     self.wheel * n,
-                    -self.hwheel * n,
+                    self.hwheel * n,
                     0,
                 );
                 Self::post(e);
