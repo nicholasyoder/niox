@@ -8,12 +8,14 @@ name. Each step should fit in roughly one working session; split any
 that turn out bigger. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
 design each step implements.
 
-**Current priority: audio reliability/quality improvements and clipboard sharing.**
+**Current priority: a macOS KM-only client, then clipboard sharing.**
 Keyboard/mouse reached Linux parity with NKMS and replaced it, and
 audio, the code review's follow-ups, and the tray icon and settings
-window shipped in 0.3.0. Further steps come from *Explicitly deferred*
-below. Fedora is the primary target OS, with `.deb` packages kept as a
-secondary target. macOS is deferred (see below).
+window shipped in 0.3.0. A Mac is available for development, so the
+macOS client comes next: keyboard/mouse playback only (no audio,
+clipboard, or host-side capture). Clipboard sharing follows it.
+Fedora is the primary target OS, with `.deb` packages kept as a
+secondary target.
 
 ## Ground rules
 
@@ -83,6 +85,38 @@ secondary target. macOS is deferred (see below).
 - [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
 - [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
 - [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
+- [ ] **macOS desktop spike** — on the Mac, verify posting synthetic
+  input from Rust (Quartz `CGEventPost` via `core-graphics` or `objc2`):
+  Accessibility trust (`AXIsProcessTrusted`) and its prompt, one
+  persistent `CGEventSource` for drag continuity, modifier
+  `FlagsChanged` events, double-click counts, scroll-wheel events,
+  clamping relative motion to the active-display union, and behaviour
+  at the login screen, on a locked screen, and across sleep/wake;
+  also what a rebuild or signature change does to the TCC grant.
+  Record verified adjustments in `ARCHITECTURE.md`.
+- [ ] **KM: macOS Quartz playback** — add the macOS playback backend to
+  `niox-km` (target-gated, beside Linux uinput playback): port NKMS's
+  evdev→`kVK` key map and modifier-flag handling, translate keyboard,
+  relative-pointer (move/drag/buttons/scroll), and held-key releases
+  into Quartz events, drop the absolute class, and fail device
+  creation while untrusted so the host keeps the client out of the
+  focus cycle. The evdev→`kVK`/modifier mapping is unit-tested on
+  Linux; posting is verified on the Mac.
+- [ ] **macOS KM client** — a single user-level process (no root
+  service, no `niox-ipc`, no `niox-session`): the macOS config
+  location, `niox-transport` wired to `ClientKm` per host peer,
+  Accessibility onboarding (prompt and TCC pane), held keys/buttons
+  released on disconnect and `SIGTERM`, logging off systemd, and a
+  LaunchAgent for login autostart. Verify end-to-end from a Linux
+  host: typing, clicks, drags, double-clicks, scroll, and release on
+  host disconnect.
+- [ ] **macOS packaging** — a signed, installable bundle (LaunchAgent
+  plus helper, with the ad-hoc vs Developer ID + notarization choice
+  from the spike) under a stable signing identity so the
+  Accessibility grant survives rebuilds, a universal binary, and
+  install/permission instructions in `README.md`; verify a fresh
+  install, grant persistence across an upgrade, and autostart at
+  login.
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`
@@ -133,13 +167,11 @@ secondary target. macOS is deferred (see below).
 
 Tracked as future work, not scheduled into the items above:
 
-- **macOS support.** Not a current focus. If it returns, NKMS already has
-  a working macOS client to port
-  ([`virtual_input_macos.py`](https://github.com/nicholasyoder/nkms/blob/6f889581396030e5839d5aef255ad018a72ea41c/nkms/core/virtual_input_macos.py):
-  Quartz event posting, drag and double-click handling, and
-  multi-display edge clamping, plus a LaunchAgent and menu-bar applet).
-  macOS doesn't fit the Linux root-service/user-session split. It would be
-  a single user-level process with the Accessibility permission.
+- **macOS beyond the KM client.** The scheduled macOS steps cover only
+  the client receiving keyboard/mouse. Host-side capture, audio,
+  clipboard, and working at the login screen remain deferred; macOS
+  doesn't fit the Linux root-service/user-session split, so the client
+  is a single user-level process with the Accessibility permission.
 - Video/graphics subsystem (needs its own design pass first — capture
   API, encode, latency budget).
 - Windows support (Roc has no Windows support today).
