@@ -1,0 +1,248 @@
+//! Posting [`Action`]s as `CGEvent`s.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use objc2_core_foundation::{CFRetained, CGPoint};
+use objc2_core_graphics::{
+    CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventSource,
+    CGEventSourceStateID, CGEventTapLocation, CGEventType, CGGetActiveDisplayList, CGMainDisplayID,
+    CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
+};
+
+use super::{Action, DisplayBounds, MouseButton, Rect, Translator};
+use crate::caps::Capabilities;
+use crate::class::DeviceClass;
+use crate::event::InputEvent;
+use crate::playback::Playback;
+
+/// Creating a device failed.
+#[derive(Debug, thiserror::Error)]
+pub enum QuartzError {
+    #[error(
+        "posting input events isn't permitted; allow this binary in System Settings > Privacy & Security > Accessibility"
+    )]
+    NotPermitted,
+    #[error("creating a Quartz event source failed")]
+    Source,
+}
+
+/// A [`Playback`] that posts Quartz events for one host, through one
+/// persistent `HIDSystemState` event source at the HID event tap. Its
+/// "devices" are only which classes the host has sent: they share the
+/// modifier state, so Command-click works across the keyboard and the
+/// pointer.
+///
+/// Creating a device fails while posting isn't permitted, which leaves
+/// the class unacknowledged until the host's next resend.
+#[derive(Debug)]
+pub struct QuartzPlayback {
+    translator: Translator,
+    poster: Option<Poster>,
+    classes: BTreeSet<DeviceClass>,
+    actions: Vec<Action>,
+}
+
+impl Default for QuartzPlayback {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl QuartzPlayback {
+    pub fn new() -> Self {
+        Self {
+            translator: Translator::new(double_click_interval()),
+            poster: None,
+            classes: BTreeSet::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Whether this process may post input events (its Accessibility
+    /// grant).
+    pub fn permitted() -> bool {
+        CGPreflightPostEventAccess()
+    }
+
+    fn post_actions(&mut self, now: Instant) {
+        if let Some(poster) = &mut self.poster {
+            for &action in &self.actions {
+                poster.post(action, now);
+            }
+        }
+        self.actions.clear();
+    }
+}
+
+impl Playback for QuartzPlayback {
+    type Error = QuartzError;
+
+    fn create(&mut self, class: DeviceClass, _caps: &Capabilities) -> Result<(), QuartzError> {
+        self.remove(class);
+        if !Self::permitted() {
+            return Err(QuartzError::NotPermitted);
+        }
+        if self.poster.is_none() {
+            self.poster = Some(Poster::new()?);
+        }
+        // The setting may have changed since.
+        self.translator.set_double_click(double_click_interval());
+        self.classes.insert(class);
+        Ok(())
+    }
+
+    fn remove(&mut self, class: DeviceClass) {
+        if self.classes.remove(&class) {
+            let now = Instant::now();
+            self.translator.release(class, now, &mut self.actions);
+            self.post_actions(now);
+        }
+    }
+
+    fn play(&mut self, class: DeviceClass, frame: &[InputEvent]) -> Result<(), QuartzError> {
+        if self.classes.contains(&class) {
+            let now = Instant::now();
+            self.translator.play(class, frame, now, &mut self.actions);
+            self.post_actions(now);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for QuartzPlayback {
+    fn drop(&mut self) {
+        let now = Instant::now();
+        self.translator.release_all(now, &mut self.actions);
+        self.post_actions(now);
+    }
+}
+
+/// `NSEvent.doubleClickInterval`.
+fn double_click_interval() -> Duration {
+    Duration::try_from_secs_f64(objc2_app_kit::NSEvent::doubleClickInterval())
+        .unwrap_or(Duration::from_millis(500))
+}
+
+#[derive(Debug)]
+struct Poster {
+    source: CFRetained<CGEventSource>,
+    bounds: DisplayBounds,
+}
+
+impl Poster {
+    fn new() -> Result<Self, QuartzError> {
+        let source =
+            CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or(QuartzError::Source)?;
+        Ok(Self {
+            source,
+            bounds: DisplayBounds::new(display_rect(), Instant::now()),
+        })
+    }
+
+    fn post(&mut self, action: Action, now: Instant) {
+        let src = Some(&*self.source);
+        let (event, flags) = match action {
+            Action::Modifier { key, flags } => {
+                let e = CGEvent::new_keyboard_event(src, key, false);
+                CGEvent::set_type(e.as_deref(), CGEventType::FlagsChanged);
+                (e, flags)
+            }
+            Action::Key { key, down, flags } => {
+                (CGEvent::new_keyboard_event(src, key, down), flags)
+            }
+            Action::Button {
+                button,
+                down,
+                clicks,
+                flags,
+            } => {
+                let ty = match (button, down) {
+                    (MouseButton::LEFT, true) => CGEventType::LeftMouseDown,
+                    (MouseButton::LEFT, false) => CGEventType::LeftMouseUp,
+                    (MouseButton::RIGHT, true) => CGEventType::RightMouseDown,
+                    (MouseButton::RIGHT, false) => CGEventType::RightMouseUp,
+                    (_, true) => CGEventType::OtherMouseDown,
+                    (_, false) => CGEventType::OtherMouseUp,
+                };
+                let at = self.location();
+                let e = CGEvent::new_mouse_event(src, ty, at, CGMouseButton(button.0.into()));
+                CGEvent::set_integer_value_field(
+                    e.as_deref(),
+                    CGEventField::MouseEventClickState,
+                    clicks,
+                );
+                (e, flags)
+            }
+            Action::Move {
+                dx,
+                dy,
+                drag,
+                flags,
+            } => {
+                let p = self.location();
+                let (x, y) =
+                    self.bounds
+                        .clamp(p.x + f64::from(dx), p.y + f64::from(dy), now, display_rect);
+                let ty = match drag {
+                    None => CGEventType::MouseMoved,
+                    Some(MouseButton::LEFT) => CGEventType::LeftMouseDragged,
+                    Some(MouseButton::RIGHT) => CGEventType::RightMouseDragged,
+                    Some(_) => CGEventType::OtherMouseDragged,
+                };
+                let button = CGMouseButton(drag.map_or(0, |b| b.0.into()));
+                (
+                    CGEvent::new_mouse_event(src, ty, CGPoint::new(x, y), button),
+                    flags,
+                )
+            }
+            Action::Scroll {
+                vertical,
+                horizontal,
+                flags,
+            } => (
+                CGEvent::new_scroll_wheel_event2(
+                    src,
+                    CGScrollEventUnit::Line,
+                    2,
+                    vertical,
+                    horizontal,
+                    0,
+                ),
+                flags,
+            ),
+        };
+        CGEvent::set_flags(event.as_deref(), CGEventFlags(flags.bits()));
+        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+    }
+
+    /// Where the pointer is now.
+    fn location(&self) -> CGPoint {
+        CGEvent::location(CGEvent::new(Some(&self.source)).as_deref())
+    }
+}
+
+/// The active displays' bounding box, or the main display's alone if they
+/// can't be listed.
+#[allow(unsafe_code)] // CGGetActiveDisplayList writes through raw pointers.
+fn display_rect() -> Rect {
+    let mut ids = [0 as CGDirectDisplayID; 32];
+    let mut count = 0u32;
+    // SAFETY: both pointers are valid for the sizes given.
+    let err = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    let ids: &[CGDirectDisplayID] = if err.0 != 0 || count == 0 {
+        &[CGMainDisplayID()]
+    } else {
+        &ids[..(count as usize).min(ids.len())]
+    };
+    let displays = ids.iter().map(|&id| {
+        let b = CGDisplayBounds(id);
+        (b.origin.x, b.origin.y, b.size.width, b.size.height)
+    });
+    Rect::bounding(displays).unwrap_or(Rect {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 0.0,
+        max_y: 0.0,
+    })
+}

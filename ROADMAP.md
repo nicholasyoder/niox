@@ -86,26 +86,7 @@ secondary target.
 - [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
 - [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
 - [x] **macOS desktop spike** — Quartz posting verified at NKMS parity, plus permission, display, and Local Network behaviour, with the `quartz-probe` example; findings in ARCHITECTURE.md.
-- [ ] **KM: macOS Quartz playback** — split client playback behind a
-  small trait in `niox-km` so nioxd's client loop
-  (`nioxd/src/km/client.rs`) drives uinput and Quartz alike. Put the
-  translation in platform-independent code that's unit-tested on
-  Linux: NKMS's evdev→`kVK` map and modifier flags (Alt→Command,
-  Meta→Option, as NKMS has it), modifier repeats dropped, button click
-  counts, motion accumulated per frame and flushed before a button
-  lands, `REL_WHEEL`/`REL_HWHEEL` as line scrolling (the `_HI_RES`
-  axes ignored so a scroll isn't counted twice), and held-key
-  releases, all producing plain Quartz actions. Only posting them is
-  `cfg(target_os = "macos")`. Keys with no `kVK` (media keys) are
-  dropped, as in NKMS. The absolute class is acknowledged and its
-  frames discarded: the host makes a client ready only once it has
-  acknowledged every class, so refusing it would keep the Mac out of
-  the focus cycle whenever the host has a touchpad. Device creation
-  fails while posting isn't permitted, which leaves the capabilities
-  unacknowledged and the Mac out of the cycle until the host's next
-  resend after the grant. Add
-  `cargo clippy --target aarch64-apple-darwin` for the macOS crates to
-  the checks, so Linux catches what it can't otherwise compile.
+- [x] **KM: macOS Quartz playback** — a `Playback` trait drives uinput and Quartz alike from nioxd's client loop; the evdev→Quartz translation is platform-independent and tested on Linux, only posting is macOS-only; macOS clippy added to the checks.
 - [ ] **macOS KM client** — a new binary crate, a single user-level
   process (no root service, no `niox-ipc`, no `niox-session`):
   `niox-config` with a macOS path

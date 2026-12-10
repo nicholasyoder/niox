@@ -1,5 +1,7 @@
 //! uinput playback.
 
+use std::collections::BTreeMap;
+
 use evdev::uinput::VirtualDevice as Uinput;
 use evdev::{
     AbsInfo as EvAbsInfo, AbsoluteAxisCode, AttributeSet, BusType, InputId, KeyCode, MiscCode,
@@ -10,6 +12,7 @@ use super::{DeviceError, VIRTUAL_DEVICE_PREFIX};
 use crate::caps::Capabilities;
 use crate::class::DeviceClass;
 use crate::event::{EV_KEY, EV_MSC, EV_REL, EV_SW, InputEvent};
+use crate::playback::Playback;
 
 /// A uinput device that plays frames for one [`DeviceClass`], named for
 /// it (`niox virtual keyboard`, `niox virtual pointer`, `niox virtual
@@ -95,5 +98,40 @@ impl VirtualDevice {
             return Ok(());
         }
         self.dev.emit(&self.buf).map_err(DeviceError::Write)
+    }
+}
+
+/// A [`Playback`] into uinput: a [`VirtualDevice`] per class. A device's
+/// file descriptor closing (on removal, replacement, or drop) is what
+/// releases anything held on it.
+#[derive(Debug, Default)]
+pub struct UinputPlayback {
+    devs: BTreeMap<DeviceClass, VirtualDevice>,
+}
+
+impl UinputPlayback {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Playback for UinputPlayback {
+    type Error = DeviceError;
+
+    fn create(&mut self, class: DeviceClass, caps: &Capabilities) -> Result<(), DeviceError> {
+        self.devs.remove(&class);
+        self.devs.insert(class, VirtualDevice::create(class, caps)?);
+        Ok(())
+    }
+
+    fn remove(&mut self, class: DeviceClass) {
+        self.devs.remove(&class);
+    }
+
+    fn play(&mut self, class: DeviceClass, frame: &[InputEvent]) -> Result<(), DeviceError> {
+        match self.devs.get_mut(&class) {
+            Some(dev) => dev.play(frame),
+            None => Ok(()),
+        }
     }
 }

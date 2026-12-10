@@ -429,7 +429,10 @@ user session.
     transport handler and a timer thread (capabilities resends; it
     sleeps until one is due), so
     frames reach a client in sequence order. On the client, the transport
-    driver thread runs receive → decrypt → uinput write. On an orderly
+    driver thread runs receive → decrypt → uinput write. That write goes
+    through `niox-km`'s `Playback` trait (create, remove, and play into
+    one class's device), so the same client loop drives uinput
+    (`UinputPlayback`) and Quartz on macOS (`QuartzPlayback`). On an orderly
     stop the host first releases whatever is held on the focused client.
   - *Cleanup.* The kernel drops a grab and destroys a uinput device
     when its descriptor closes, so any process exit (even `SIGKILL`)
@@ -827,7 +830,7 @@ niox/
     nioxd/             # bin: privileged system service — config owner, KM capture/send/receive/uinput
     niox-session/      # bin: user-session process — audio, clipboard, tray icon
     nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits, hotkey capture)
-    niox-km/           # evdev/uinput capture + virtual input, hotkey/focus logic
+    niox-km/           # evdev/uinput capture + virtual input, Quartz playback, hotkey/focus logic
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
     niox-clipboard/    # clipboard protocol, reliable SACK transfer, Wayland/portal/X11 backends
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)
@@ -1001,8 +1004,26 @@ so macOS builds use `-p`. The toolchain comes from `rustup`
 `/opt/homebrew/opt/rustup/bin` goes on `PATH`), which honours
 `rust-toolchain.toml`.
 
-Playback posts `CGEvent`s through `objc2-core-graphics` 0.3. The
-desktop spike verified the following with `niox-km`'s `quartz-probe`
+Playback posts `CGEvent`s through `objc2-core-graphics` 0.3, behind the
+same `Playback` trait nioxd's client loop drives uinput through.
+`niox-km`'s `quartz` module does the translation in platform-independent
+code, unit-tested on Linux: its `Translator` turns each class's frames
+into plain actions (modifier, key, button, move, scroll, each carrying
+the modifier flags held), and `DisplayBounds` decides when to re-read
+the displays. Only `QuartzPlayback`, which posts those actions, is
+`cfg(target_os = "macos")`. Its classes share one translator, so a
+modifier held on the keyboard applies to the pointer's clicks
+(Command-click), and removing a class, or dropping the playback,
+releases what it held. Absolute classes are acknowledged and their
+frames discarded: the host makes a client ready only once it has
+acknowledged every class, so refusing one would keep the Mac out of the
+focus cycle whenever the host has a touchpad. Creating a class fails
+while posting isn't permitted, which leaves it unacknowledged until the
+host's next resend after the grant. Linux checks the macOS code with
+`cargo clippy --target aarch64-apple-darwin` on the crates that build
+there.
+
+The desktop spike verified the following with `niox-km`'s `quartz-probe`
 example, driven from Terminal on macOS 27 with two displays:
 
 - **Source.** One persistent `HIDSystemState` `CGEventSource` for every

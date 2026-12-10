@@ -1,10 +1,11 @@
-//! The client side: play what each host sends into a virtual device.
-//! Everything here runs on the transport's driver thread.
+//! The client side: play what each host sends into its virtual devices,
+//! through any [`Playback`] (uinput here, Quartz on macOS). Everything
+//! here runs on the transport's driver thread.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
-use niox_km::device::VirtualDevice;
-use niox_km::{ClientKm, DeviceClass, InputEvent, Message};
+use niox_km::device::UinputPlayback;
+use niox_km::{ClientKm, DeviceClass, InputEvent, Message, Playback};
 use niox_transport::{Event, Handle, PeerId};
 use tracing::{debug, error, info, warn};
 
@@ -12,22 +13,31 @@ use super::send;
 
 /// One host driving this machine.
 #[derive(Debug, Default)]
-struct FromHost {
+struct FromHost<P> {
     km: ClientKm,
-    /// One per device class, each created once the host sends that
-    /// class's capabilities. Destroying one (on drop) releases anything
-    /// held on it.
-    devs: BTreeMap<DeviceClass, VirtualDevice>,
+    /// A device per class, each created once the host sends that class's
+    /// capabilities. Removing one, or dropping them all, releases
+    /// anything held on it.
+    playback: P,
 }
 
 /// Every peer whose role is `host`.
-#[derive(Debug, Default)]
-pub struct Hosts {
-    hosts: HashMap<PeerId, FromHost>,
+#[derive(Debug)]
+pub struct Hosts<P = UinputPlayback> {
+    hosts: HashMap<PeerId, FromHost<P>>,
     buf: Vec<u8>,
 }
 
-impl Hosts {
+impl<P> Default for Hosts<P> {
+    fn default() -> Self {
+        Self {
+            hosts: HashMap::new(),
+            buf: Vec::new(),
+        }
+    }
+}
+
+impl<P: Playback + Default> Hosts<P> {
     /// Sets which peers are hosts (e.g. after a config reload). Hosts kept
     /// carry on as they were; a new one waits for capabilities. A removed
     /// host's virtual device is destroyed, which releases anything it
@@ -113,19 +123,18 @@ impl Hosts {
             // A host with nothing in this class yet has nothing to play
             // into it; its next capabilities, once it has some, create the
             // device.
+            // The old device, if any, goes away either way.
             let created = if caps.is_empty() {
-                Ok(None)
+                host.playback.remove(class);
+                Ok(false)
             } else {
-                VirtualDevice::create(class, &caps).map(Some)
+                host.playback.create(class, &caps).map(|()| true)
             };
-            // The old device, if any, goes away here.
-            host.devs.remove(&class);
             match created {
-                Ok(Some(dev)) => {
+                Ok(true) => {
                     info!(host = %handle.peer_name(peer), %class, "virtual device created");
-                    host.devs.insert(class, dev);
                 }
-                Ok(None) => {}
+                Ok(false) => {}
                 Err(e) => {
                     error!(
                         host = %handle.peer_name(peer),
@@ -146,13 +155,13 @@ impl Hosts {
         out.focused.is_some()
     }
 
-    fn host(&mut self, peer: PeerId) -> Option<&mut FromHost> {
+    fn host(&mut self, peer: PeerId) -> Option<&mut FromHost<P>> {
         self.hosts.get_mut(&peer)
     }
 }
 
-fn play(
-    host: &mut FromHost,
+fn play<P: Playback>(
+    host: &mut FromHost<P>,
     class: DeviceClass,
     events: &[InputEvent],
     handle: &Handle,
@@ -161,9 +170,7 @@ fn play(
     if events.is_empty() {
         return;
     }
-    if let Some(dev) = host.devs.get_mut(&class)
-        && let Err(e) = dev.play(events)
-    {
+    if let Err(e) = host.playback.play(class, events) {
         warn!(
             host = %handle.peer_name(peer),
             "{:#}",

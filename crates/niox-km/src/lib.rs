@@ -23,6 +23,10 @@
 //!   that haven't changed).
 //! - [`HostKm`] and [`ClientKm`]: the two ends of the protocol, built from
 //!   the above, including the acknowledged capabilities exchange.
+//! - [`Playback`]: what a client plays frames into, one device per class:
+//!   uinput on Linux ([`device::UinputPlayback`]), Quartz events on macOS.
+//! - [`quartz`]: translating frames into Quartz events, NKMS's way. Only
+//!   the posting is macOS-only.
 //! - [`device`] (Linux): discovering, grabbing, and reading keyboards and
 //!   mice, and playing frames into a uinput device.
 
@@ -38,6 +42,8 @@ mod focus;
 mod held;
 mod host;
 mod hotkey;
+mod playback;
+pub mod quartz;
 pub mod wire;
 
 pub use abs::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, AbsoluteState};
@@ -53,4 +59,5 @@ pub use host::{
     UnexpectedMessage,
 };
 pub use hotkey::{Decision, Switcher};
+pub use playback::Playback;
 pub use wire::{MAX_FRAME_EVENTS, Message, WireError};

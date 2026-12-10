@@ -19,7 +19,11 @@ Every change leaves these passing:
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo clippy --target aarch64-apple-darwin -p niox-config -p niox-transport -p niox-km --all-targets -- -D warnings
 ```
+
+The last line checks the macOS client's code from Linux (only those
+crates build for macOS). `rust-toolchain.toml` installs the target.
 
 Building the workspace needs `roc-toolkit-devel`, `pipewire-devel`, and
 `clang-devel` (libroc for `niox-roc`, libpipewire for `niox-audio`,

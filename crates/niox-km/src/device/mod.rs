@@ -14,6 +14,8 @@
 //!   values. [`Capture::absolute_state`] reads them at any time.
 //! - [`VirtualDevice`] is a uinput device for one class, created from
 //!   [`Capabilities`](crate::Capabilities), that plays frames.
+//!   [`UinputPlayback`] is a [`Playback`](crate::Playback) of one per
+//!   class.
 //! - [`Monitor`] reports input device nodes as they're plugged in and
 //!   unplugged, from the kernel's uevents.
 //! - [`Stop`] is a shutdown signal every device loop watches. A
@@ -40,7 +42,7 @@ pub use capture::{Capture, CaptureEnd};
 pub use discover::{InputDevice, PhysicalDevice, classify, discover, discover_companions};
 pub use monitor::{Monitor, MonitorEvent};
 pub use stop::{Stop, StopGuard};
-pub use virt::VirtualDevice;
+pub use virt::{UinputPlayback, VirtualDevice};
 
 /// How the name of every uinput device niox creates starts (the rest is
 /// its [`DeviceClass`](crate::DeviceClass)). Discovery skips devices
