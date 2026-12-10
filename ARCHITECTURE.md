@@ -986,15 +986,86 @@ once it has a design.
     `audio` groups: logind only grants the sound card to the user active
     on the seat, so a lingering user with no seat session needs the
     group for its PipeWire to see the card.
-- Platform priority: Linux only for now. macOS, Windows, and mobile are
-  deferred (see below).
+- Platform priority: Linux first, with a KM-only macOS client (see
+  "macOS client"). Windows and mobile are deferred (see below).
+
+## macOS client (KM only)
+
+The target is parity with NKMS's macOS client: keyboard/mouse playback
+only, with no audio, clipboard, or host-side capture. It's one user-level
+process with no root service, `niox-ipc`, or `niox-session`, so it can't
+work at the login screen. Only `niox-config`, `niox-transport`, and
+`niox-km` build on macOS. The audio crates need libroc and libpipewire,
+so macOS builds use `-p`. The toolchain comes from `rustup`
+(Homebrew's `rustup` formula is keg-only:
+`/opt/homebrew/opt/rustup/bin` goes on `PATH`), which honours
+`rust-toolchain.toml`.
+
+Playback posts `CGEvent`s through `objc2-core-graphics` 0.3. The
+desktop spike verified the following with `niox-km`'s `quartz-probe`
+example, driven from Terminal on macOS 27 with two displays:
+
+- **Source.** One persistent `HIDSystemState` `CGEventSource` for every
+  event, posted at `kCGHIDEventTap`. Window drags and drag-selects track
+  their button-down.
+- **Keys.** NKMS's evdev→`kVK` map, with Alt→Command and Meta→Option.
+  Modifiers are posted as `FlagsChanged` carrying the accumulated flags,
+  and every key event sets the flags explicitly. Modifier repeats are
+  dropped. Shifted punctuation, Cmd+A, and Cmd+Tab all land correctly.
+- **Autorepeat.** A forwarded `value 2` is posted as another key-down
+  *without* `kCGKeyboardEventAutorepeat`, and apps play it as a repeat
+  (1 press + 48 repeats typed 49 characters, and arrow keys move per
+  repeat). With the autorepeat field set, TextEdit dropped every repeat,
+  so leave it unset.
+- **Buttons.** Left and right buttons are verified. Other buttons map to
+  `OtherMouseDown/Up` with the button number (`code - BTN_LEFT`), and
+  `OtherMouseDragged` while held, but are untested. The click count goes
+  in `kCGMouseEventClickState`. It increments while presses of the same
+  button fall within `NSEvent.doubleClickInterval` (0.5s here), and the
+  release repeats its press's count. Double-click selects a word and
+  triple-click a line. Motion pending in the frame is flushed before a
+  button lands.
+- **Scrolling.** Line units, `REL_WHEEL × 5` on wheel 1 as NKMS does,
+  which is about 50 points per detent. **`REL_HWHEEL` is negated** on
+  wheel 2: Quartz's positive wheel 2 scrolls left, while evdev's
+  positive `REL_HWHEEL` is rightward. NKMS passes it through and so
+  scrolls horizontally backwards. Posted scrolls arrive as
+  non-continuous with no phase, unlike a trackpad's phased, continuous
+  events, and apps scroll by them normally.
+- **Motion and clamping.** Motion is accumulated per frame and posted as
+  one `MouseMoved` (or `*MouseDragged` with a button held) at the
+  current location plus the delta. The target is clamped to the active
+  displays' bounding box: the pointer stops at exactly (2559,1439) and
+  (−1512,0) for a 2560×1440 main display with a 1512×982 display to its
+  left.
+- **Display changes.** `CGDisplayRegisterReconfigurationCallback` never
+  fired in a command-line process, with or without a `CFRunLoop` and
+  even after `NSApplicationLoad`, though arranging the displays moved
+  their reported origins. So the bounding box is re-read instead
+  (`CGGetActiveDisplayList` + `CGDisplayBounds`, 50–100µs) when it's
+  more than about a second old at a motion frame.
+- **Permission.** `CGPreflightPostEventAccess` and `AXIsProcessTrusted`
+  agree: both are true under Terminal's Accessibility grant and both
+  false in a process VS Code spawns. Use `CGPreflightPostEventAccess`,
+  since it checks posting itself. Whether a new grant takes effect
+  without a restart is unverified: the development Mac is MDM-managed
+  and doesn't offer the Accessibility pane.
+- **Network.** Local Network privacy attributes a child process to its
+  responsible app. Terminal is exempt, but VS Code's terminal isn't. A
+  denied process's `send_to` succeeds, and the following `recv_from`
+  fails with `EHOSTUNREACH` (a connected socket gets `EPIPE`), so the
+  transport sees receive errors rather than silence. From Terminal, with
+  the application firewall on, datagrams reach the host (a closed port
+  answers `ECONNREFUSED`). On the managed Mac, a LaunchAgent was denied
+  with no prompt, both as a bare ad-hoc-signed binary and as a minimal
+  ad-hoc-signed `.app` with a bundle id and
+  `NSLocalNetworkUsageDescription`. Signing with a stable identity, which
+  Apple's DTS advice points to, wasn't possible there. Until that's
+  verified elsewhere, the client runs from Terminal, as NKMS does.
+- **Not verified:** a locked screen and sleep/wake (not needed for
+  parity), and other-button drags.
 
 ## Explicitly deferred
-
-- **macOS.** NKMS has a working macOS client that could be ported
-  (Quartz virtual input, edge clamping, LaunchAgent). It wouldn't use the
-  root-service/user-session split; it would be one user-level process with
-  the Accessibility permission.
 - **Video/graphics.** Scope and constraints (capture API, encode,
   acceptable latency budget) aren't defined yet. The transport
   abstraction exists to leave room for it, but
@@ -1015,7 +1086,7 @@ once it has a design.
   - **iOS**: no system-wide capture API and no third-party audio
     drivers. Only a user-started ReplayKit broadcast extension comes
     close, so it's likely out of scope.
-  - **macOS** audio (KM is covered above): Roc builds via Homebrew.
+  - **macOS** audio (KM is in "macOS client"): Roc builds via Homebrew.
     Capture is a ScreenCaptureKit tap (macOS 13+, needs real output) or
     a CoreAudio `AudioServerPlugin` virtual device (BlackHole-style,
     signed driver) for the no-speakers case.

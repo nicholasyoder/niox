@@ -28,3 +28,11 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 signal-hook = "0.4.6"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSApplication"] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement"] }

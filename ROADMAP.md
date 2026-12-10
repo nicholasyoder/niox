@@ -85,27 +85,7 @@ secondary target.
 - [x] **Audio: Roc packet interleaving and FEC tuning** — exposed `packet_interleaving` in `niox-roc` (kept off for RS8M after measuring libroc 0.4's within-block burst flush), added latency-scaled `RS8M` FEC sizing and a per-peer source/repair `Pacer` in `niox-audio` that interleaves block `k`'s repairs across block `k+1` with zero dropouts under 40ms blackouts and Gilbert-Elliott burst loss on the test VMs.
 - [x] **Audio: native 48 kHz wire format and resampler quality** — `niox-roc` registers a 48 kHz wire that decoders accept, but senders stay on 44.1 kHz (libroc 0.4's Speex resampler glitches near 1:1); both ends' resamplers are pinned to Speex/medium (85–88 dB vs. ~50 dB for Roc's builtin pick at low latency; `HIGH` bought nothing for 4× CPU); transport version unchanged.
 - [x] **Turn niox off and on from the tray applet** — `[niox] enabled` in the config, status, and protocol (default on): off shuts KM down (grabs, virtual devices, sessions, the audio relay) while nioxd keeps serving the control socket to turn it back on, which restarts KM from the last applied config; tray checkmark with a disabled icon, `nioxctl on`/`off`, verified on the test VMs (grabs and virtual devices to zero and back, off surviving a nioxd restart).
-- [ ] **macOS desktop spike** — the target is parity with NKMS's macOS
-  client (`nkms/core/virtual_input_macos.py`, `nkms/macos_applet.py`),
-  not more. On the Mac, set up the toolchain (`rustup` honouring
-  `rust-toolchain.toml`; the full workspace won't build there, since
-  the audio crates need libroc and libpipewire, so build with `-p`)
-  and verify posting from Rust (`objc2-core-graphics` or
-  `core-graphics`) everything NKMS posts: keys, modifiers as
-  `FlagsChanged` with flags set explicitly on every key event, one
-  persistent `HIDSystemState` `CGEventSource` for drag continuity,
-  left/right/other buttons with click counts from
-  `NSEvent.doubleClickInterval`, drags, line scrolling, and motion
-  clamped to the active displays' bounding box (refreshed on display
-  reconfiguration). Also check: forwarded autorepeats (`value 2`) play
-  as repeats in apps; the permission check
-  (`CGPreflightPostEventAccess` vs `AXIsProcessTrusted`) and whether a
-  grant takes effect without restarting; that UDP to the host works
-  from a LaunchAgent (macOS's Local Network permission) and isn't
-  blocked by the application firewall; and behaviour on a locked
-  screen and across sleep/wake. Development runs from Terminal, which
-  holds the Accessibility grant, as NKMS does. Record verified
-  adjustments in `ARCHITECTURE.md`.
+- [x] **macOS desktop spike** — Quartz posting verified at NKMS parity, plus permission, display, and Local Network behaviour, with the `quartz-probe` example; findings in ARCHITECTURE.md.
 - [ ] **KM: macOS Quartz playback** — split client playback behind a
   small trait in `niox-km` so nioxd's client loop
   (`nioxd/src/km/client.rs`) drives uinput and Quartz alike. Put the
