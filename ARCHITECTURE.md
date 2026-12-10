@@ -1041,9 +1041,14 @@ example, driven from Terminal on macOS 27 with two displays:
 - **Display changes.** `CGDisplayRegisterReconfigurationCallback` never
   fired in a command-line process, with or without a `CFRunLoop` and
   even after `NSApplicationLoad`, though arranging the displays moved
-  their reported origins. So the bounding box is re-read instead
-  (`CGGetActiveDisplayList` + `CGDisplayBounds`, 50–100µs) when it's
-  more than about a second old at a motion frame.
+  their reported origins, even moving a display to the other side. So
+  the box is read at startup and re-read (`CGGetActiveDisplayList` +
+  `CGDisplayBounds`, 50–100µs) only when a motion target falls outside
+  it, at most about twice a second. Normal motion costs nothing, and a
+  monitor plugged in or moved works once the pointer pushes toward it.
+  A box left too large by an unplugged display just never clamps there.
+  Retry the callback once the menu bar item brings a real AppKit run
+  loop; if it fires there, it can replace the re-read.
 - **Permission.** `CGPreflightPostEventAccess` and `AXIsProcessTrusted`
   agree: both are true under Terminal's Accessibility grant and both
   false in a process VS Code spawns. Use `CGPreflightPostEventAccess`,
