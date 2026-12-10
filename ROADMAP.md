@@ -88,10 +88,7 @@ secondary target.
 - [x] **macOS desktop spike** — Quartz posting verified at NKMS parity, plus permission, display, and Local Network behaviour, with the `quartz-probe` example; findings in ARCHITECTURE.md.
 - [x] **KM: macOS Quartz playback** — a `Playback` trait drives uinput and Quartz alike from nioxd's client loop; the evdev→Quartz translation is platform-independent and tested on Linux, only posting is macOS-only; macOS clippy added to the checks.
 - [x] **macOS KM client** — `niox-mac`: a user-level binary on the shared client loop (`niox-km`'s `Hosts`), with its own config CLI and LaunchAgent, releasing held input on disconnect, signals, and after a crash; verified end to end from a Linux host.
-- [ ] **macOS menu bar item** — NKMS parity for its applet: an
-  accessory-policy status item showing whether the host is connected
-  and focused, with on/off (`[niox] enabled`), a Settings item that
-  opens the config, and Quit.
+- [x] **macOS menu bar item** — an accessory-app status item with niox-session's icons and status lines, on/off (rereading the config when turned on), Settings… (the config in a text editor), and Quit; verified on the Mac.
 - [ ] **macOS packaging** — an installable `.app` bundle (binary,
   LaunchAgent, `Info.plist` with a stable bundle id and, if the spike
   needs it, `NSLocalNetworkUsageDescription`) signed with a stable
