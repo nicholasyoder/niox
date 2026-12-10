@@ -1,16 +1,22 @@
-//! niox-mac: niox's macOS client. One user-level process that plays a
-//! Linux host's keyboard and mouse as Quartz events (see ARCHITECTURE.md,
-//! "macOS client"). There's no root service, control socket, or settings
-//! window: the config is edited by this binary's subcommands or by hand,
-//! and read once at startup, so changes apply on restart.
+//! niox-mac: niox's macOS client. One user-level process, with a menu bar
+//! item, that plays a Linux host's keyboard and mouse as Quartz events
+//! (see ARCHITECTURE.md, "macOS client"). There's no root service,
+//! control socket, or settings window: the config is edited by this
+//! binary's subcommands or by hand, and read at startup and whenever
+//! niox is turned on from the menu, so changes apply then.
 //!
-//! Only `run` is macOS-only. The config and LaunchAgent subcommands build
-//! anywhere, so they're tested on Linux too.
+//! Only `run` and the menu bar item are macOS-only. The config and
+//! LaunchAgent subcommands and what the menu shows build anywhere, so
+//! they're tested on Linux too.
 
 mod agent;
 mod config;
 #[cfg(target_os = "macos")]
+mod menubar;
+#[cfg(target_os = "macos")]
 mod run;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // The menu bar item's.
+mod status;
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
@@ -33,8 +39,8 @@ struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Connect to the configured hosts and play their keyboard and mouse
-    /// (logs to stderr).
+    /// Show the menu bar item, connect to the configured hosts, and play
+    /// their keyboard and mouse (logs to stderr).
     Run,
     /// Print this Mac's public key, creating the config and its key
     /// first if there's none.
@@ -63,7 +69,8 @@ enum AgentCommand {
     Install,
     /// Stop the LaunchAgent and remove it.
     Uninstall,
-    /// Restart the LaunchAgent, e.g. to apply a config change.
+    /// Restart the LaunchAgent, e.g. to apply a config change, or start it
+    /// again after Quit.
     Restart,
 }
 

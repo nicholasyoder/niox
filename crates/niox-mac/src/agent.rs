@@ -1,7 +1,8 @@
 //! The LaunchAgent that starts niox-mac at login.
 //!
-//! `KeepAlive` restarts it if it exits or crashes (launchd throttles
-//! restarts to one every 10 seconds), and `ProcessType=Interactive` keeps
+//! `KeepAlive` restarts it if it fails or crashes (launchd throttles
+//! restarts to one every 10 seconds), but not after Quit from its menu
+//! bar item, a clean exit, which lasts until the next login; and `ProcessType=Interactive` keeps
 //! it out of App Nap and background throttling, since it's on the input
 //! path. Its stderr, which is all it logs to, goes to a file in
 //! `~/Library/Logs`.
@@ -89,7 +90,10 @@ fn plist(exe: &Path, config: &Path, log: &Path) -> String {
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
     <key>ProcessType</key>
     <string>Interactive</string>
     <key>StandardErrorPath</key>
@@ -151,7 +155,9 @@ mod tests {
         assert!(text.contains(
             "<string>/Users/me/Library/Application Support/niox/niox.toml</string>\n        <string>run</string>"
         ));
-        assert!(text.contains("<key>KeepAlive</key>\n    <true/>"));
+        assert!(text.contains(
+            "<key>KeepAlive</key>\n    <dict>\n        <key>SuccessfulExit</key>\n        <false/>"
+        ));
         assert!(text.contains("<string>Interactive</string>"));
         assert!(!text.contains("a&b"));
     }

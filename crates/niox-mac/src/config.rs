@@ -3,12 +3,13 @@
 use std::path::Path;
 
 use anyhow::Context as _;
-use niox_config::edit::{self, Edit, NewPeer};
+use niox_config::edit::{self, Edit, NewPeer, Setting};
 use niox_config::{Flavor, PublicKey, Role};
 
-/// Printed after a change, since the config is read only at startup.
-pub const RESTART_HINT: &str =
-    "restart niox-mac to apply it (`niox-mac agent restart` if it runs as a LaunchAgent)";
+/// Printed after a change, since the config is read only at startup and
+/// when niox is turned on.
+pub const RESTART_HINT: &str = "turn niox off and on from its menu bar item, or restart niox-mac \
+     (`niox-mac agent restart` if it runs as a LaunchAgent), to apply it";
 
 /// This Mac's public key, creating the config with a fresh key if there's
 /// none. Also returns whether it did.
@@ -46,6 +47,12 @@ pub fn remove_host(path: &Path, name: String) -> anyhow::Result<()> {
         None => anyhow::bail!("no host named {name:?}"),
     }
     edit(path, Edit::RemovePeer { name })
+}
+
+/// Sets `[niox] enabled`, creating the config first if there's none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // The menu bar item's.
+pub fn set_enabled(path: &Path, enabled: bool) -> anyhow::Result<()> {
+    edit(path, Edit::Set(Setting::NioxEnabled(Some(enabled))))
 }
 
 fn edit(path: &Path, edit: Edit) -> anyhow::Result<()> {
@@ -96,6 +103,17 @@ mod tests {
             .err()
             .context("expected an error")?;
         assert!(format!("{err:#}").contains("public_key"), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn turns_niox_off_and_on() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("niox.toml");
+        set_enabled(&path, false)?;
+        assert!(!niox_config::read(&path)?.niox.enabled);
+        set_enabled(&path, true)?;
+        assert!(niox_config::read(&path)?.niox.enabled);
         Ok(())
     }
 

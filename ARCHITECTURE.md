@@ -832,7 +832,7 @@ niox/
     niox-session/      # bin: user-session process — audio, clipboard, tray icon
     nioxctl/           # bin: CLI over the nioxd socket (status, focus, reload, watch, config edits, hotkey capture)
     niox-km/           # evdev/uinput capture + virtual input, Quartz playback, hotkey/focus logic, the client loop
-    niox-mac/          # bin: macOS client — KM playback only, its own config CLI and LaunchAgent
+    niox-mac/          # bin: macOS client — KM playback only, a menu bar item, its own config CLI and LaunchAgent
     niox-audio/        # capture, Roc encode/decode, mixer, focus-follow logic
     niox-clipboard/    # clipboard protocol, reliable SACK transfer, Wayland/portal/X11 backends
     niox-roc/          # bindgen bindings to libroc's encoder/decoder (the only FFI crate)
@@ -1013,16 +1013,38 @@ with a fresh identity and only the settings it reads (`[niox] enabled`,
 socket, the binary edits it itself: `niox-mac pubkey` prints this Mac's
 public key (creating the config if there's none), and `add-host` and
 `remove-host` change its hosts through `niox-config`'s `edit`, as nioxd
-does. The config is read once, at startup, so a change applies on
-restart. Peers with role `client` are ignored with a warning. `niox-mac
-run` wires `niox-transport` to the same client loop nioxd uses
-(`niox-km`'s `Hosts`), on the transport's driver thread, and logs to
-stderr. While `[niox] enabled` is false it starts no transport and
-waits to be stopped.
+does. The config is read at startup and whenever niox is turned on
+from the menu bar item, so a change applies then or on restart. Peers
+with role `client` are ignored with a warning. `niox-mac run` wires
+`niox-transport` to the same client loop nioxd uses (`niox-km`'s
+`Hosts`), on the transport's driver thread, and logs to stderr. While
+`[niox] enabled` is false it starts no transport.
+
+`run` is an accessory app (no Dock icon or app menu): the main thread
+runs `NSApplication`'s run loop with an `NSStatusItem`, through
+`objc2-app-kit`, and owns the app's state. The driver thread, the
+signal thread, and the panic hook reach it by queueing a closure on the
+main dispatch queue; the driver thread queues one only when a host's
+session or focus changes. The icon is niox-session's tray artwork as
+template images (the SVGs in `dist/icons`, filled black), in the same
+four states: focused (a host's focus is here, tinted with the accent
+color), connected, offline (faint: no host connected, or niox couldn't
+start), and disabled. The menu starts with niox-session's status lines,
+one per host ("Controlled from desk", "desk: connected, focus
+elsewhere", "desk: disconnected"), which are also the tooltip, or why
+niox couldn't start (a bad config, the port taken), and, while posting
+isn't permitted, an item opening the Accessibility pane. Then "niox
+enabled", which writes `[niox] enabled` through `edit` and stops the
+transport or rereads the config and starts it; "Settings…", which opens
+the config in the default text editor (`open -t`); and "Quit niox". The
+menu is rebuilt each time it opens, so the Accessibility item follows
+a grant without a restart. That status logic is platform-independent
+and unit-tested on Linux.
 
 Held keys and buttons are released when a host disconnects (by the
-client loop), on `SIGTERM` or `SIGINT` and when any thread panics (the
-transport is stopped, then each host's playback dropped), and at
+client loop), when niox is turned off, on Quit, `SIGTERM`, or `SIGINT`,
+and when any thread panics (the run loop is stopped, the transport
+stopped, then each host's playback dropped), and at
 startup: whatever `HIDSystemState`'s `CGEventSourceKeyState` and
 `ButtonState` report down (posted input shows there, since it's posted
 through a source of that state) is released before the transport
@@ -1034,12 +1056,15 @@ grant, and the host's resend retries it.
 
 `niox-mac agent install` writes a LaunchAgent
 (`~/Library/LaunchAgents/io.github.nicholasyoder.niox.plist`) for the
-running binary and its config, with `RunAtLoad`, `KeepAlive` (launchd
-restarts it after an exit or crash, at most every 10 seconds), and
+running binary and its config, with `RunAtLoad`, `KeepAlive`, and
 `ProcessType=Interactive` (no App Nap or background throttling on the
 input path), logging to `~/Library/Logs/niox-mac.log`, and bootstraps it
-into the user's GUI domain. `agent restart` is `launchctl kickstart -k`,
-and `agent uninstall` boots it out and removes the plist.
+into the user's GUI domain. `KeepAlive` is `SuccessfulExit = false`:
+launchd restarts it after a failure or crash (at most every 10 seconds),
+but Quit, `SIGTERM`, and `SIGINT` exit cleanly, and it stays stopped
+until the next login. `agent restart` is `launchctl kickstart -k`,
+which also starts it again after Quit, and `agent uninstall` boots it
+out and removes the plist.
 
 Playback posts `CGEvent`s through `objc2-core-graphics` 0.3, behind the
 same `Playback` trait nioxd's client loop drives uinput through.
