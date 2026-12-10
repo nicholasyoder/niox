@@ -124,9 +124,32 @@ fn double_click_interval() -> Duration {
         .unwrap_or(Duration::from_millis(500))
 }
 
+// The client loop keeps each host's playback behind a lock that several
+// threads take, which needs it to be `Send`.
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<QuartzPlayback>();
+};
+
+/// The event source every event is created from.
+///
+/// `objc2` doesn't mark `CGEventSource` `Send`, since Apple documents no
+/// thread-safety for it. It's moved between threads but never shared:
+/// only whoever has the playback mutably (the thread holding its lock)
+/// uses it, so it isn't `Sync`.
+#[derive(Debug)]
+struct Source(CFRetained<CGEventSource>);
+
+// SAFETY: a CFType's retain and release are thread-safe, and Quartz Event
+// Services set no main-thread or run-loop requirement on a source, unlike
+// AppKit objects. Posting runs on whichever thread holds the lock, one at
+// a time.
+#[allow(unsafe_code)]
+unsafe impl Send for Source {}
+
 #[derive(Debug)]
 struct Poster {
-    source: CFRetained<CGEventSource>,
+    source: Source,
     bounds: DisplayBounds,
 }
 
@@ -135,13 +158,13 @@ impl Poster {
         let source =
             CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or(QuartzError::Source)?;
         Ok(Self {
-            source,
+            source: Source(source),
             bounds: DisplayBounds::new(display_rect(), Instant::now()),
         })
     }
 
     fn post(&mut self, action: Action, now: Instant) {
-        let src = Some(&*self.source);
+        let src = Some(&*self.source.0);
         let (event, flags) = match action {
             Action::Modifier { key, flags } => {
                 let e = CGEvent::new_keyboard_event(src, key, false);
@@ -218,7 +241,7 @@ impl Poster {
 
     /// Where the pointer is now.
     fn location(&self) -> CGPoint {
-        CGEvent::location(CGEvent::new(Some(&self.source)).as_deref())
+        CGEvent::location(CGEvent::new(Some(&self.source.0)).as_deref())
     }
 }
 

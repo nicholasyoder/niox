@@ -101,7 +101,11 @@ secondary target.
   Config changes apply on restart (`launchctl kickstart -k`). Verify
   end-to-end from a Linux host: typing, modifiers, autorepeat, clicks,
   drags, double-clicks, scroll, clamping at the screen edges, a host
-  touchpad not blocking focus, and release on host disconnect.
+  touchpad not blocking focus, and release on host disconnect. Also
+  what the spike didn't cover: Command-click and Control-scroll (mouse
+  and scroll events carry the modifier flags explicitly), Shift staying
+  on while the other Shift key is still held, and posting from the
+  transport's thread rather than the one that made the event source.
 - [ ] **macOS menu bar item** — NKMS parity for its applet: an
   accessory-policy status item showing whether the host is connected
   and focused, with on/off (`[niox] enabled`), a Settings item that
