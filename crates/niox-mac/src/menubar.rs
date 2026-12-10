@@ -4,17 +4,21 @@
 
 #![allow(unsafe_code)] // Objective-C: the menu's target class and its init.
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, Bool, ProtocolObject, Sel};
 use objc2::{
     AnyThread as _, DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     sel,
 };
 use objc2_app_kit::{
-    NSColor, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuDelegate,
-    NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSBezierPath, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
+    NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSWindingRule,
 };
-use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSSize, NSString, ns_string};
+use objc2_foundation::{
+    NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string,
+};
 
 use tracing::warn;
 
@@ -124,10 +128,6 @@ impl MenuBar {
                 Some(image) => button.setImage(Some(image)),
                 None => button.setTitle(ns_string!("niox")),
             }
-            // Template images take the menu bar's color; the focused one
-            // takes the accent color instead, as on Linux.
-            let tint = (icon == Icon::Focused).then(NSColor::controlAccentColor);
-            button.setContentTintColor(tint.as_deref());
             button.setToolTip(Some(&NSString::from_str(&lines.join("\n"))));
         }
 
@@ -184,10 +184,17 @@ impl Drop for MenuBar {
     }
 }
 
-/// niox-session's tray icons, as template images. A missing one (an SVG
-/// macOS can't read) falls back to the title "niox".
+/// The highlight color of niox-session's focused icon (the stylesheet's
+/// `ColorScheme-Highlight`), used as is rather than the accent color,
+/// which can be gray.
+const HIGHLIGHT: &str = "#3daee9";
+
+/// niox-session's tray icons. All but the focused one are template
+/// images, which macOS draws in the menu bar's color. A missing one (an
+/// SVG macOS can't read) falls back to the title "niox".
 #[derive(Debug)]
 struct Icons {
+    focused: Option<Retained<NSImage>>,
     normal: Option<Retained<NSImage>>,
     offline: Option<Retained<NSImage>>,
     disabled: Option<Retained<NSImage>>,
@@ -196,6 +203,9 @@ struct Icons {
 impl Icons {
     fn new() -> Self {
         Self {
+            focused: focused(include_str!(
+                "../../../dist/icons/niox-focused-symbolic.svg"
+            )),
             normal: template(include_str!("../../../dist/icons/niox-symbolic.svg")),
             offline: template(include_str!(
                 "../../../dist/icons/niox-offline-symbolic.svg"
@@ -208,8 +218,8 @@ impl Icons {
 
     fn get(&self, icon: Icon) -> Option<&NSImage> {
         match icon {
-            // Tinted with the accent color.
-            Icon::Focused | Icon::Connected => self.normal.as_deref(),
+            Icon::Focused => self.focused.as_deref(),
+            Icon::Connected => self.normal.as_deref(),
             Icon::Offline => self.offline.as_deref(),
             Icon::Disabled => self.disabled.as_deref(),
         }
@@ -220,7 +230,58 @@ impl Icons {
 /// take `currentColor` from a stylesheet meant for Plasma; a template
 /// needs only their shape and opacity, so they're filled black.
 fn template(svg: &str) -> Option<Retained<NSImage>> {
-    let svg = svg.replace("fill:currentColor", "fill:#000000");
+    let image = svg_image(&svg.replace("fill:currentColor", "fill:#000000"))?;
+    image.setTemplate(true);
+    Some(image)
+}
+
+/// The focused icon, as on Linux: the ring in the menu bar's text color
+/// and the arrows in [`HIGHLIGHT`]. A template is drawn in one color, so
+/// this is drawn by hand each time it's shown, in the menu bar's
+/// appearance of the moment (light or dark).
+fn focused(svg: &str) -> Option<Retained<NSImage>> {
+    // The SVG's arrows alone, in the highlight color.
+    let arrows = svg
+        .replace(
+            r#"class="ColorScheme-Text" style="fill:currentColor""#,
+            r#"style="fill:none""#,
+        )
+        .replace(
+            r#"class="ColorScheme-Highlight" style="fill:currentColor""#,
+            &format!(r#"style="fill:{HIGHLIGHT}""#),
+        );
+    let arrows = svg_image(&arrows)?;
+    let draw = RcBlock::new(move |rect: NSRect| -> Bool {
+        // The SVG's ring: radii 7.5 and 6.1 about the center of its
+        // 16×16 box, filled even-odd.
+        let unit = rect.size.width / 16.0;
+        let center = NSPoint::new(
+            rect.origin.x + rect.size.width / 2.0,
+            rect.origin.y + rect.size.height / 2.0,
+        );
+        let circle = |r: f64| {
+            NSBezierPath::bezierPathWithOvalInRect(NSRect::new(
+                NSPoint::new(center.x - r * unit, center.y - r * unit),
+                NSSize::new(2.0 * r * unit, 2.0 * r * unit),
+            ))
+        };
+        let ring = circle(7.5);
+        ring.appendBezierPath(&circle(6.1));
+        ring.setWindingRule(NSWindingRule::EvenOdd);
+        NSColor::labelColor().setFill();
+        ring.fill();
+        arrows.drawInRect(rect);
+        Bool::YES
+    });
+    Some(NSImage::imageWithSize_flipped_drawingHandler(
+        NSSize::new(16.0, 16.0),
+        false,
+        &draw,
+    ))
+}
+
+/// An image from SVG text, at the menu bar's icon size.
+fn svg_image(svg: &str) -> Option<Retained<NSImage>> {
     let data = NSData::with_bytes(svg.as_bytes());
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
         warn!("macOS can't read a menu bar icon; showing the title instead");
@@ -228,7 +289,6 @@ fn template(svg: &str) -> Option<Retained<NSImage>> {
     };
     // The SVGs are 16×16, the size of menu bar icons.
     image.setSize(NSSize::new(16.0, 16.0));
-    image.setTemplate(true);
     Some(image)
 }
 
@@ -246,7 +306,7 @@ mod tests {
             Icon::Disabled,
         ] {
             let image = icons.get(icon).expect("an icon macOS can read");
-            assert!(image.isTemplate());
+            assert_eq!(image.isTemplate(), icon != Icon::Focused, "{icon:?}");
             assert!(image.isValid(), "{icon:?}");
         }
     }

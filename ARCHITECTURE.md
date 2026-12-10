@@ -1025,11 +1025,15 @@ runs `NSApplication`'s run loop with an `NSStatusItem`, through
 `objc2-app-kit`, and owns the app's state. The driver thread, the
 signal thread, and the panic hook reach it by queueing a closure on the
 main dispatch queue; the driver thread queues one only when a host's
-session or focus changes. The icon is niox-session's tray artwork as
-template images (the SVGs in `dist/icons`, filled black), in the same
-four states: focused (a host's focus is here, tinted with the accent
-color), connected, offline (faint: no host connected, or niox couldn't
-start), and disabled. The menu starts with niox-session's status lines,
+session or focus changes. The icon is niox-session's tray artwork (the
+SVGs in `dist/icons`) in the same four states. Connected, offline
+(faint: no host connected, or niox couldn't start), and disabled are
+template images, filled black, so macOS draws them in the menu bar's
+color. Focused (a host's focus is here) is drawn by hand each time it's
+shown, as on Linux: the ring in the menu bar's text color (`labelColor`
+in the menu bar's appearance) and the arrows in niox-session's
+highlight blue. A template takes one color, and tinting the whole icon
+with the accent color showed it black, since the accent can be gray. The menu starts with niox-session's status lines,
 one per host ("Controlled from desk", "desk: connected, focus
 elsewhere", "desk: disconnected"), which are also the tooltip, or why
 niox couldn't start (a bad config, the port taken), and, while posting

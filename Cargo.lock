@@ -2282,6 +2282,7 @@ name = "niox-mac"
 version = "0.3.2"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "clap",
  "dispatch2",
  "niox-config",
