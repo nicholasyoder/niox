@@ -89,13 +89,7 @@ secondary target.
 - [x] **KM: macOS Quartz playback** — a `Playback` trait drives uinput and Quartz alike from nioxd's client loop; the evdev→Quartz translation is platform-independent and tested on Linux, only posting is macOS-only; macOS clippy added to the checks.
 - [x] **macOS KM client** — `niox-mac`: a user-level binary on the shared client loop (`niox-km`'s `Hosts`), with its own config CLI and LaunchAgent, releasing held input on disconnect, signals, and after a crash; verified end to end from a Linux host.
 - [x] **macOS menu bar item** — an accessory-app status item with niox-session's icons and status lines, on/off (rereading the config when turned on), Settings… (the config in a text editor), and Quit; verified on the Mac.
-- [ ] **macOS packaging** — an installable `.app` bundle (binary,
-  LaunchAgent, `Info.plist` with a stable bundle id and, if the spike
-  needs it, `NSLocalNetworkUsageDescription`) signed with a stable
-  identity, so the Accessibility grant survives upgrades; a universal
-  binary; and install and permission instructions in `README.md`.
-  Verify a fresh install, grant persistence across an upgrade, and
-  autostart at login.
+- [x] **macOS packaging** — `./build.sh mac` makes a universal `niox.app` signed with a stable self-signed identity, so its Accessibility and Local Network grants survive upgrades; install steps in README.md; verified on the managed Mac.
 - [ ] **Clipboard desktop spike** — verify desktop clipboard watch and
   paste injection on the Fedora GNOME (`niox-host`: `org.freedesktop.portal.Clipboard`
   via `RemoteDesktop`, `SelectDevices` options, `persist_mode`/`restore_token`
