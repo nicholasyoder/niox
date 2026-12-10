@@ -3,6 +3,7 @@
 [toolchain]
 channel = "1.100.0"
 components = ["rustfmt", "clippy"]
-# macOS for checking the macOS client from Linux (see AGENTS.md), Linux
-# for checking the rest from a Mac.
+# For rustup users: macOS for checking the macOS client from Linux
+# (tools/dev/check-macos.sh does it in a container), Linux for checking
+# the rest from a Mac.
 targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]

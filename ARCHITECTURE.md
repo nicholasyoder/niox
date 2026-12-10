@@ -1020,8 +1020,9 @@ acknowledged every class, so refusing one would keep the Mac out of the
 focus cycle whenever the host has a touchpad. Creating a class fails
 while posting isn't permitted, which leaves it unacknowledged until the
 host's next resend after the grant. Linux checks the macOS code with
-`cargo clippy --target aarch64-apple-darwin` on the crates that build
-there.
+`tools/dev/check-macos.sh`: clippy for `aarch64-apple-darwin` on the
+crates that build there, in a container, since Fedora's Rust has no
+macOS target.
 
 The desktop spike verified the following with `niox-km`'s `quartz-probe`
 example, driven from Terminal on macOS 27 with two displays:
