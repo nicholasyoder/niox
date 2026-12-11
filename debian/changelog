@@ -1,3 +1,11 @@
+niox (0.4.0-1) unstable; urgency=medium
+
+  * macOS keyboard/mouse client (niox-mac, menu bar item, universal
+    niox.app packaging) and turning niox off and on ([niox] enabled,
+    tray checkmark and disabled icon, nioxctl on/off).
+
+ -- Nicholas Yoder <nicholasyoder@proton.me>  Fri, 11 Dec 2026 10:15:00 -0500
+
 niox (0.3.2-1) unstable; urgency=medium
 
   * Audio reliability (real-time PipeWire path, paced FEC, Speex

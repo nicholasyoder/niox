@@ -5,6 +5,38 @@ Notable changes to niox, newest first. Versions follow
 bump may break the wire protocol or config. The RPM spec's `%changelog`
 and `debian/changelog` carry a one-line summary of each release.
 
+## 0.4.0 — 2026-12-11
+
+macOS keyboard/mouse client and turning niox off and on. The wire
+protocol is unchanged (transport version 4), so 0.4.0 works with 0.3.x
+and 0.2.2 machines.
+
+- **macOS keyboard/mouse client** (`niox-mac` / `niox.app`): plays a
+  Linux host's keyboard and mouse on macOS through Quartz Event Services
+  (Alt→Command, Meta→Option, modifier flags, autorepeat, multi-clicks,
+  drags, line scrolling, display-edge clamping, and held-input release on
+  disconnect, signals, and after a crash). Keyboard and mouse playback
+  only — audio, host-side capture, and login-screen use are not included.
+  - **Menu bar item**: runs as an accessory app with the same four icon
+    states as Linux (focused, connected, offline, disabled), per-host
+    status lines, an Accessibility pane shortcut when posting isn't yet
+    permitted, a "niox enabled" toggle (rereading the config when turned
+    back on), Settings… (opening `niox.toml` in the default text editor),
+    and Quit.
+  - **CLI and LaunchAgent**: `pubkey`, `add-host`, `remove-host`, and
+    `agent install|uninstall|restart` for starting at login.
+  - **Packaging**: `./build.sh mac` builds a universal (`aarch64` +
+    `x86_64`) `niox.app` and zip; `tools/dev/mac-signing-identity.sh`
+    creates a stable self-signed identity so Accessibility and Local
+    Network grants survive upgrades.
+- **Turn niox off and on**: `[niox] enabled` (default `true`) shuts down
+  keyboard/mouse grabs, virtual devices, peer sessions, and audio while
+  `nioxd` keeps serving its control socket; turning it back on restarts
+  from the last applied config. Exposed as a "niox enabled" checkmark
+  with a disabled icon in the Linux tray applet, `nioxctl on`/`off` (and
+  `set`/`unset niox.enabled`), and shown in `niox-settings` and
+  `nioxctl status`/`config`.
+
 ## 0.3.2 — 2026-12-09
 
 Audio reliability and security fixes. The wire protocol is unchanged

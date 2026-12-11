@@ -174,6 +174,11 @@ fi
 %{_datadir}/icons/hicolor/scalable/apps/niox.svg
 
 %changelog
+* Fri Dec 11 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.4.0-1
+- macOS keyboard/mouse client (niox-mac, menu bar item, universal niox.app
+  packaging) and turning niox off and on ([niox] enabled, tray checkmark and
+  disabled icon, nioxctl on/off).
+
 * Wed Dec 09 2026 Nicholas Yoder <nicholasyoder@proton.me> - 0.3.2-1
 - Audio reliability (real-time PipeWire path, paced FEC, Speex resampler,
   loss diagnostics), audio.latency_ms minimum raised to 50ms, and security

@@ -2214,7 +2214,7 @@ dependencies = [
 
 [[package]]
 name = "niox-audio"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2231,7 +2231,7 @@ dependencies = [
 
 [[package]]
 name = "niox-config"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "base64",
  "blake2",
@@ -2246,7 +2246,7 @@ dependencies = [
 
 [[package]]
 name = "niox-ipc"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "nix",
  "rustix 1.1.6",
@@ -2259,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "niox-km"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "niox-mac"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2299,7 +2299,7 @@ dependencies = [
 
 [[package]]
 name = "niox-roc"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "niox-session"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "niox-settings"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "niox-transport"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "blake2",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "nioxctl"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "nioxd"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
